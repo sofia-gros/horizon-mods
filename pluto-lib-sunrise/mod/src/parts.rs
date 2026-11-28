@@ -337,38 +337,49 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
     }
 
     fn block_entity_tick(&self, event: &mut mod_api::BlockEntityTickEvent<'_>) {
-        // The signal watch reads the level through the host, which the scope lends only between
-        // view loans: first learn where the entity lives and what it is (the pure dispatches
-        // resolve by the entity's type id, as the view names it).
-        let mut located = None;
+        // The subject's loans alternate: no view is live while a host borrow is
+        // held, so the tick runs in three loans — snapshot, host, commit. The
+        // signal watch reads the level through the host, which the scope lends
+        // only between view loans: first learn where the entity lives and what
+        // it is (the pure dispatches resolve by the entity's type id, as the
+        // view names it).
+        let mut prepared = None;
         event.subject.with_view(|view| {
-            located = Some((view.position(), view.level(), view.id().to_owned()));
-        });
-        let Some((pos, level, entity_id)) = located else { return };
-        // The signal reaching the block, for a type that hears it change: only a change is
-        // reported (the first sight of a block entity counts as one, so a hook can settle its
-        // state). A level that cannot be read reports nothing.
-        let signal = block_entity_api_v1::block_of(&entity_id).as_deref().is_some_and(block_entity_api_v1::has_signal_hook)
-            .then(|| {
-                let host = event.subject.host();
-                let dimension = host.dimension().to_owned();
-                let strength = level.best_neighbor_signal(host, pos)?.clamp(0, 15) as u8;
-                crate::hooks::signal_changed(dimension, pos, strength).then_some(strength)
-            })
-            .flatten();
-        event.subject.with_view(|mut view| {
             let snapshot = Snapshot {
                 pos: view.position(),
                 data: crate::hooks::compound_from_tag(view.nbt()),
                 items: (0..view.item_slots()).map(|slot| view.item_slot(slot as u32).and_then(|stack| stack.to_owned()).and_then(|stack| crate::hooks::slot_of(&stack))).collect(),
             };
-            let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
-            // The signal settles before the tick runs, so the ticker sees the state it leaves.
+            prepared = Some((snapshot, view.id().to_owned(), view.level(), view.level().dimension_id().to_owned()));
+        });
+        let Some((snapshot, entity_id, level, dimension)) = prepared else { return };
+        // The signal reaching the block, for a type that hears it change: only a
+        // change is reported (the first sight of a block entity counts as one,
+        // so a hook can settle its state). A level that cannot be read reports
+        // nothing.
+        let signal = block_entity_api_v1::block_of(&entity_id).as_deref().is_some_and(block_entity_api_v1::has_signal_hook)
+            .then(|| {
+                let host = event.subject.host();
+                let key_dimension = host.dimension().to_owned();
+                let strength = level.best_neighbor_signal(host, snapshot.pos)?.clamp(0, 15) as u8;
+                crate::hooks::signal_changed(key_dimension, snapshot.pos, strength).then_some(strength)
+            })
+            .flatten();
+        let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
+        // Inside the neighbour scope: the signal settles before the tick runs,
+        // so the ticker sees the state it leaves; the tick itself reaches the
+        // containers and tanks beside the entity while the scope is open.
+        let (signalled, ticked) = crate::hooks::neighbours_scope(event.subject.host(), dimension, || {
             let signalled = signal.is_some_and(|strength| block_entity_api_v1::signal(&entity_id, snapshot.pos, &mut data, &mut items, strength));
             let ticked = block_entity_api_v1::tick(&entity_id, snapshot.pos, &mut data, &mut items);
-            if signalled || ticked {
-                snapshot.commit(&mut view, &data, &items);
-            }
+            (signalled, ticked)
+        });
+        // A signal hook's writes commit even on a tick-less pass.
+        if !signalled && !ticked {
+            return;
+        }
+        event.subject.with_view(|mut view| {
+            snapshot.commit(&mut view, &data, &items);
         });
     }
 

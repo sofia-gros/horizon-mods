@@ -10,6 +10,7 @@ use mod_api::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, Compound, Holder,
     PayloadBytes, PayloadId, Registrar, RegistrationContext, SoundSource, Tag, Text,
 };
+use mod_api::{HostTransaction, ResourceHandler};
 
 use crate::pure::entity_events_v1::{self, LivingDamage};
 use crate::pure::living_fall_v1::{self, LivingFall};
@@ -825,20 +826,92 @@ struct HostBlockEntities {
     dimension: String,
 }
 
+impl HostBlockEntities {
+    /// The level this store reads, as the host names it.
+    fn level(&mut self) -> Option<mod_api::LevelRef> {
+        self.host.get().level(&self.dimension)
+    }
+
+    /// The block id at `pos`, through the level's block-state read (the same read
+    /// [`WorldOps::block_state`] makes), parsed by the pure state parser.
+    fn block_id(&mut self, pos: [i32; 3]) -> Option<String> {
+        let host = self.host.get();
+        let level = host.level(&self.dimension)?;
+        let state = level.block_state(host, pos)?;
+        let text = host.block_state_string(state)?;
+        BlockState::parse(&text).ok().map(|state| state.block.to_string())
+    }
+
+    /// The block entity at `pos`, vanilla or mod, as a host handle.
+    fn entity(&mut self, pos: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
+        let level = self.level()?;
+        self.host.get().block_entity(level, pos)
+    }
+}
+
 impl BlockEntityStore for HostBlockEntities {
-    // Sunrise reaches a block entity's data and slots through its Part state and capability
-    // providers, not through a host-side data/slot mirror; the store is re-based on those by
-    // the block-entity work (L3/L6). Until then the store answers unavailable. See the L2
-    // disposition table.
-    fn block_at(&mut self, _pos: [i32; 3]) -> Option<String> {
-        None
+    fn block_at(&mut self, pos: [i32; 3]) -> Option<String> {
+        self.block_id(pos)
     }
 
-    fn read(&mut self, _pos: [i32; 3]) -> Option<(NbtCompound, Vec<Option<ItemSlot>>)> {
-        None
+    fn read(&mut self, pos: [i32; 3]) -> Option<(NbtCompound, Vec<Option<ItemSlot>>)> {
+        let block = self.block_at(pos)?;
+        let count = block_entity_api_v1::item_slots(&block).unwrap_or(0);
+        let entity = self.entity(pos)?;
+        let host = self.host.get();
+        let data = compound_from_tag(&entity.data(host)?);
+        let items = (0..count)
+            .map(|slot| entity.item_slot(host, slot).ok().flatten().and_then(|stack| slot_of(&stack)))
+            .collect();
+        Some((data, items))
     }
 
-    fn write(&mut self, _pos: [i32; 3], _data: NbtCompound, _items: Vec<Option<ItemSlot>>) {}
+    fn write(&mut self, pos: [i32; 3], data: NbtCompound, items: Vec<Option<ItemSlot>>) {
+        let Some(entity) = self.entity(pos) else { return };
+        let host = self.host.get();
+        // replace_data loads the payload and already marks the entity changed and
+        // queues the client update; the slots go through one transaction, as
+        // set_item_slot requires, and the explicit sync mirrors the canonical store.
+        let _ = entity.replace_data(host, compound_to_tag(&data));
+        let stacks: Vec<Option<ItemStack>> = items.iter().map(|slot| native_slot(slot.clone())).collect();
+        let _ = host.transaction(|host, tx| {
+            for (index, stack) in stacks.iter().enumerate() {
+                let _ = entity.set_item_slot(host, tx, index as u32, stack.clone());
+            }
+            Ok::<(), ()>(())
+        });
+        let _ = entity.sync(host);
+    }
+}
+
+/// A held fluid of a capability tank as a pure stack: the fluid's registry name (or its
+/// retained unresolved name), the amount, and its components as the stack's tag, absent
+/// when it carries none.
+fn pure_fluid_stack(resource: &mod_api::FluidResource, amount: u32) -> Option<FluidStack> {
+    if amount == 0 {
+        return None;
+    }
+    let native = resource.to_stack(amount);
+    let fluid = match &native.fluid {
+        mod_api::FluidIdentity::Resolved(key) => mod_api::__private::fluid_id(*key)?.to_owned(),
+        mod_api::FluidIdentity::Unresolved(name) => name.id().as_str().to_owned(),
+        _ => return None,
+    };
+    let fluid = Identifier::parse(&fluid).ok()?;
+    let tag = native.components.as_ref().map(|components| compound_from_tag(components.as_nbt())).filter(|tag| !tag.is_empty());
+    Some(FluidStack { fluid, amount, tag })
+}
+
+/// A pure fluid stack as the host's: its fluid identity by name, and its tag as the
+/// stack's component patch.
+fn native_fluid_stack(stack: &FluidStack) -> Option<mod_api::FluidStack> {
+    let identity = mod_api::FluidIdentity::of_name(&stack.fluid.to_string())?;
+    let components = stack
+        .tag
+        .as_ref()
+        .filter(|tag| !tag.is_empty())
+        .map(|tag| Box::new(mod_api::Components::from(compound_to_tag(tag))));
+    Some(mod_api::FluidStack { fluid: identity, amount: stack.amount, components })
 }
 
 /// The containers, tanks and block states beside a ticking block entity, over the host.
@@ -853,12 +926,16 @@ impl HostNeighbours {
         HostBlockEntities { host: self.host, dimension: self.dimension.clone() }
     }
 
+    /// The block id at `pos`, through the store's block-state read.
+    fn block_id(&mut self, pos: [i32; 3]) -> Option<String> {
+        self.store().block_id(pos)
+    }
+
     /// Whether the block at `pos` holds its fluid storage in its saved data, read through its type's hooks: those
     /// queries are answered through [`FluidStorage`] over the store, because the host's own tank calls cannot serve
     /// them (see `block_entity_api_v1::fluid_served_from_data`).
     fn served_from_data(&mut self, pos: [i32; 3]) -> bool {
-        let _ = pos;
-        false
+        self.block_id(pos).is_some_and(|block| block_entity_api_v1::fluid_served_from_data(&block))
     }
 
     /// Whether the block at `pos` holds its item storage in its saved data, answered through its type's hooks (an item
@@ -866,42 +943,179 @@ impl HostNeighbours {
     /// because the host's own container calls open every slot every way and cannot serve them (see
     /// `block_entity_api_v1::item_served_from_data`).
     fn item_served_from_data(&mut self, pos: [i32; 3]) -> bool {
-        let _ = pos;
-        false
+        self.block_id(pos).is_some_and(|block| block_entity_api_v1::item_served_from_data(&block))
+    }
+
+    /// The ITEMS handler the block at `pos` answers `face` with: the game's own provider
+    /// serves a vanilla container (a chest enumerates exactly like a mod-declared one),
+    /// and a mod's declared container answers through its own provider.
+    fn items_handler(&mut self, pos: [i32; 3], face: block_api_v1::Direction) -> Option<mod_api::Capability<dyn mod_api::ResourceHandler<mod_api::ItemResource>>> {
+        let host = self.host.get();
+        let level = host.level(&self.dimension)?;
+        level.capability(host, &mod_api::ITEMS, pos, Some(host_face(face)))
+    }
+
+    /// The FLUIDS handler the block at `pos` answers `face` with (a mod block's declared
+    /// tanks, a cauldron).
+    fn fluids_handler(&mut self, pos: [i32; 3], face: block_api_v1::Direction) -> Option<mod_api::Capability<dyn mod_api::ResourceHandler<mod_api::FluidResource>>> {
+        let host = self.host.get();
+        let level = host.level(&self.dimension)?;
+        level.capability(host, &mod_api::FLUIDS, pos, Some(host_face(face)))
     }
 }
 
+/// Runs `f` with the neighbour scope open over the host's level `dimension`, so the pure
+/// queries a ticking block entity makes reach the containers and tanks beside it. The
+/// scope the block-entity tick installs (see `parts::PlutoBlockEntityPart`).
+pub(crate) fn neighbours_scope<R>(host: &mut dyn mod_api::ServerHost, dimension: String, f: impl FnOnce() -> R) -> R {
+    let handle = ServerHandle::new(host);
+    neighbour_api_v1::with_neighbours(&mut HostNeighbours { host: handle, dimension }, f)
+}
+
 impl NeighbourOps for HostNeighbours {
-    // Neighbour item/fluid transfer in Sunrise runs through the capability providers a block
-    // entity Part declares (the A1/A8 surface), not through host container calls. The ops
-    // answer unavailable until the capability-based store lands (L3/L6); see the L2
-    // disposition table.
-    fn item_slots(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction) -> Option<Vec<NeighbourSlot>> {
+    fn item_slots(&mut self, pos: [i32; 3], face: block_api_v1::Direction) -> Option<Vec<NeighbourSlot>> {
+        if self.item_served_from_data(pos) {
+            return ItemStorage::new(&mut self.store()).slots(pos, face);
+        }
+        let handler = self.items_handler(pos, face)?;
+        let host = self.host.get();
+        let mut slots = Vec::new();
+        for index in 0..handler.size(host) {
+            let mut stack = None;
+            if let Some(resource) = handler.resource(host, index) {
+                let amount = handler.amount(host, index);
+                stack = resource.to_stack(amount).and_then(|held| slot_of(&held));
+            }
+            slots.push(NeighbourSlot { slot: index, stack: stack.clone(), can_take: stack.is_some() });
+        }
+        Some(slots)
+    }
+
+    fn extract_item(&mut self, pos: [i32; 3], face: block_api_v1::Direction, slot: usize, count: u32) -> Option<ItemSlot> {
+        if self.item_served_from_data(pos) {
+            return ItemStorage::new(&mut self.store()).extract(pos, face, slot, count);
+        }
+        let host = self.host.get();
+        let level = host.level(&self.dimension)?;
+        let place = mod_api::ItemPlace::BlockEntity { level, pos, side: Some(host_face(face)), slot };
+        let resource = place.resource(host)?;
+        let outcome = host.transaction(|host, tx| place.extract(host, tx, &resource, count).map_err(|_| ()));
+        let moved = outcome.ok()?;
+        if moved == 0 {
+            return None;
+        }
+        resource.to_stack(moved).and_then(|stack| slot_of(&stack))
+    }
+
+    fn insert_item(&mut self, pos: [i32; 3], face: block_api_v1::Direction, stack: ItemSlot) -> Option<ItemSlot> {
+        if self.item_served_from_data(pos) {
+            return ItemStorage::new(&mut self.store()).insert(pos, face, stack);
+        }
+        // No container answers at all: the whole stack comes back.
+        if self.items_handler(pos, face).is_none() {
+            return Some(stack);
+        }
+        let Some(native) = native_slot(Some(stack.clone())) else { return Some(stack) };
+        let host = self.host.get();
+        let Some(level) = host.level(&self.dimension) else { return Some(stack) };
+        let resource = mod_api::ItemResource::of(&native);
+        let place = mod_api::ItemPlace::BlockEntity { level, pos, side: Some(host_face(face)), slot: 0 };
+        // The place's own insert spreads what does not fit in its slot to the
+        // container's other slots, as the game's item places do.
+        let outcome = host.transaction(|host, tx| place.insert(host, tx, &resource, stack.count).map_err(|_| ()));
+        let moved = outcome.unwrap_or(0);
+        if moved == 0 {
+            return Some(stack);
+        }
+        if moved >= stack.count {
+            return None;
+        }
+        let mut rest = stack;
+        rest.count -= moved;
+        Some(rest)
+    }
+
+    fn fluid_tanks(&mut self, pos: [i32; 3], face: block_api_v1::Direction) -> Option<Vec<NeighbourTank>> {
+        if self.served_from_data(pos) {
+            return FluidStorage::new(&mut self.store()).tanks(pos);
+        }
+        let handler = self.fluids_handler(pos, face)?;
+        let host = self.host.get();
+        let mut tanks = Vec::new();
+        for index in 0..handler.size(host) {
+            let amount = handler.amount(host, index);
+            let fluid = handler.resource(host, index).and_then(|resource| pure_fluid_stack(&resource, amount));
+            tanks.push(NeighbourTank { fluid, capacity: handler.capacity(host, index, None) });
+        }
+        Some(tanks)
+    }
+
+    fn drain_fluid(&mut self, pos: [i32; 3], face: block_api_v1::Direction, amount: u32) -> Option<FluidStack> {
+        if self.served_from_data(pos) {
+            return FluidStorage::new(&mut self.store()).drain(pos, None, amount, true);
+        }
+        let handler = self.fluids_handler(pos, face)?;
+        let host = self.host.get();
+        for index in 0..handler.size(host) {
+            let Some(resource) = handler.resource(host, index) else { continue };
+            if handler.amount(host, index) == 0 {
+                continue;
+            }
+            let outcome = host.transaction(|host, tx| handler.extract_at(host, tx, index, &resource, amount).map_err(|_| ()));
+            let moved = outcome.unwrap_or(0);
+            if moved > 0 {
+                return pure_fluid_stack(&resource, moved);
+            }
+        }
         None
     }
 
-    fn extract_item(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction, _slot: usize, _count: u32) -> Option<ItemSlot> {
-        None
+    fn fill_fluid(&mut self, pos: [i32; 3], face: block_api_v1::Direction, stack: &FluidStack, execute: bool) -> u32 {
+        // A block with its own fluid rule decides itself, over its saved data: the
+        // fill runs on the store's read copies, and only an executed fill that took
+        // some is written back (the canonical filler path).
+        if let Some(block) = self.block_id(pos) {
+            if block_entity_api_v1::has_fluid_filler(&block) {
+                let mut store = self.store();
+                let Some((mut data, mut items)) = store.read(pos) else { return 0 };
+                let taken = block_entity_api_v1::BlockEntityTypeRegistry::fill_fluid(&block, pos, &mut data, &mut items, stack.clone(), Some(face), execute).unwrap_or(0);
+                if execute && taken > 0 {
+                    store.write(pos, data, items);
+                }
+                return taken;
+            }
+        }
+        if self.served_from_data(pos) {
+            return FluidStorage::new(&mut self.store()).fill(pos, stack, execute);
+        }
+        let Some(handler) = self.fluids_handler(pos, face) else { return 0 };
+        let host = self.host.get();
+        let Some(native) = native_fluid_stack(stack) else { return 0 };
+        let resource = mod_api::FluidResource::of(&native);
+        if execute {
+            let outcome = host.transaction(|host, tx| handler.insert(host, tx, &resource, stack.amount).map_err(|_| ()));
+            return outcome.unwrap_or(0);
+        }
+        // A simulation only reports the room: the tanks that are empty or already
+        // hold this fluid, up to what was offered. Nothing is written.
+        let mut room = 0u32;
+        for index in 0..handler.size(host) {
+            let accepts = match handler.resource(host, index) {
+                None => true,
+                Some(held) => held.matches(&native),
+            };
+            if accepts {
+                room = room.saturating_add(handler.capacity(host, index, Some(&resource)).saturating_sub(handler.amount(host, index)));
+            }
+        }
+        room.min(stack.amount)
     }
 
-    fn insert_item(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction, _stack: ItemSlot) -> Option<ItemSlot> {
-        None
-    }
-
-    fn fluid_tanks(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction) -> Option<Vec<NeighbourTank>> {
-        None
-    }
-
-    fn drain_fluid(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction, _amount: u32) -> Option<FluidStack> {
-        None
-    }
-
-    fn fill_fluid(&mut self, _pos: [i32; 3], _face: block_api_v1::Direction, _stack: &FluidStack, _execute: bool) -> u32 {
-        0
-    }
-
-    fn block_state(&mut self, _pos: [i32; 3]) -> Option<String> {
-        None
+    fn block_state(&mut self, pos: [i32; 3]) -> Option<String> {
+        let host = self.host.get();
+        let level = host.level(&self.dimension)?;
+        let state = level.block_state(host, pos)?;
+        host.block_state_string(state)
     }
 }
 
