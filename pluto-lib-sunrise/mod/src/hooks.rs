@@ -38,7 +38,7 @@ use crate::pure::{projectile_events_v1, projectile_events_v1::ProjectileImpact};
 use crate::pure::block_api_v1;
 use crate::pure::command_api_v2;
 use crate::pure::config_api::{self, ConfigKind, ModConfig};
-use crate::pure::{events_interaction_v0, hanging_api_v1, hanging_api_v1::HangingRegistry, hud_api_v1, item_api_v1, lifecycle_events_v1, loot_api_v2, mob_split_api, networking_api_v1, resource_loader_v0};
+use crate::pure::{events_interaction_v0, hanging_api_v1, hanging_api_v1::HangingRegistry, hud_api_v1, item_api_v1, lifecycle_events_v1, living_entity_drops, loot_api_v2, mob_split_api, networking_api_v1, resource_loader_v0};
 
 fn resolve_dynamic_screen_slots(
     block: &str,
@@ -1926,12 +1926,94 @@ pub(crate) fn player_shear_entity(host: &mut dyn mod_api::ServerHost, event: &mu
     cancel_if(!allowed)
 }
 
+// ---- The death-loot head claim: the `pluto-head-loot-gate` and
+// ---- `pluto-living-drops-game` reaches, re-expressed over the pin's
+// ---- `loot_drops` / `living_drops` hooks (sunrise#5941) ----
+
+/// The killer a death names, as the head claim reads it: its entity id, its
+/// type id and, for a creeper, whether it is charged. Read live through the
+/// host while the death is processed; the woven form read the same facts off
+/// the killer mob (its species and its charged flag).
+#[derive(Clone)]
+struct HeadSource {
+    killer: u32,
+    kind: String,
+    powered: bool,
+}
+
+/// Killer entity ids whose one head is already claimed. The woven form kept
+/// the spent flag on the killer mob itself; entity ids are not reused within
+/// a level's lifetime, so a bridge-side pool keyed by id carries the same
+/// once-only claim.
+static HEAD_CLAIMS: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The head source of a death, noted by `loot_drops` for the `living_drops`
+/// call that follows it: by then an exploding killer may no longer resolve
+/// through the host. The same note pattern as the experience report's
+/// attacker, above.
+static HEAD_SOURCES: std::sync::Mutex<std::collections::BTreeMap<u32, HeadSource>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn head_claimed(killer: u32) -> bool {
+    HEAD_CLAIMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&killer)
+}
+
+/// Claims the killer's head; true when this call is the one that claimed it.
+fn claim_head(killer: u32) -> bool {
+    HEAD_CLAIMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(killer)
+}
+
+fn note_head_source(victim: u32, source: HeadSource) {
+    HEAD_SOURCES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(victim, source);
+}
+
+fn take_head_source(victim: u32) -> Option<HeadSource> {
+    HEAD_SOURCES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&victim)
+}
+
+/// The killer's head facts, read live: its type id through its kind key, and
+/// a creeper's charged flag as the `powered` byte of its saved data (the pin
+/// host writes that byte from the mob's charged flag when it saves the
+/// entity). None when the entity no longer resolves.
+fn head_source(host: &mut dyn mod_api::ServerHost, killer: u32) -> Option<HeadSource> {
+    let entity = host.entity(killer)?;
+    let kind = entity_kind_id(host, entity)?.to_string();
+    let powered = kind == "minecraft:creeper"
+        && entity.nbt(host).is_some_and(|nbt| matches!(compound_from_tag(&nbt).get("powered"), Some(Nbt::Byte(value)) if *value != 0));
+    Some(HeadSource { killer, kind, powered })
+}
+
+/// Whether the killer may still drop its one head: a charged creeper whose
+/// head is unclaimed. A killer that cannot be resolved reads as not eligible
+/// only when a source was read at all; the callers keep the two apart.
+fn head_eligible(source: &HeadSource) -> bool {
+    source.powered && source.kind == "minecraft:creeper" && !head_claimed(source.killer)
+}
+
 pub(crate) fn loot_drops(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::LootDropsEvent<'_, '_>) {
     let context = event.context;
     // The experience report that follows in the same call names no player in
     // the Horizon shape; the killer this context names is remembered for it.
     if let (Some((id, _)), Some(player)) = (context.entity, context.player) {
         entity_events_v1::note_experience_attacker(id as i32, player);
+    }
+    // The head claim (the woven `pluto-head-loot-gate` over the native skull
+    // table): the killer this death names is read live and remembered for
+    // the living-drops dispatch, a charged creeper whose head is not
+    // available has its skull table emptied before any callback runs, and a
+    // skull the native roll did produce claims the killer's head.
+    let killer = context.damage_source.map(|source| source.causing).filter(|causing| *causing != 0).and_then(|causing| u32::try_from(causing).ok());
+    let source = killer.and_then(|id| head_source(host, id));
+    if let (Some((victim, _)), Some(source)) = (context.entity, &source) {
+        note_head_source(victim, source.clone());
+    }
+    if context.table == "minecraft:charged_creeper/root" {
+        if source.as_ref().is_some_and(|source| !head_eligible(source)) {
+            event.drops.clear();
+        } else if !event.drops.is_empty() {
+            if let Some(source) = &source {
+                claim_head(source.killer);
+            }
+        }
     }
     if !loot_api_v2::drops_heard() {
         return;
@@ -1968,6 +2050,68 @@ pub(crate) fn loot_drops(host: &mut dyn mod_api::ServerHost, event: &mut mod_api
             }
         }
     }
+}
+
+/// The living-drop dispatch (the woven `pluto-living-drops-game` module's
+/// callback point, over the pin's `living_drops` hook): the host has
+/// collected the whole drop list and nothing has spawned yet, which is where
+/// the woven module ran the pure callbacks. Appended stacks join the list as
+/// drops of their own at the death position with the woven pickup delay;
+/// the claim verbs read and spend the same head pool the loot gate uses.
+pub(crate) fn living_drops(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) -> mod_api::Flow {
+    if event.cancelled || !living_entity_drops::has_callbacks().unwrap_or(false) {
+        return mod_api::Flow::Continue;
+    }
+    let killer = (event.source.causing != 0).then(|| event.source.causing).and_then(|causing| u32::try_from(causing).ok());
+    let noted = take_head_source(event.entity);
+    let source = noted.filter(|noted| Some(noted.killer) == killer).or_else(|| killer.and_then(|id| head_source(host, id)));
+    let position = host
+        .entity(event.entity)
+        .and_then(|entity| entity.position(host))
+        .or_else(|| event.drops.first().map(|drop| drop.position))
+        .unwrap_or([0.0; 3]);
+    let info = living_entity_drops::LivingDropInfo {
+        entity: entity_events_v1::EntityInfo { id: event.entity, kind: event.kind.to_owned(), dimension: host.dimension().to_owned() },
+        position,
+        damage_type: Some(event.source.damage_type.to_owned()),
+        killer_type: source.as_ref().map(|source| source.kind.clone()),
+    };
+    struct Context<'a> {
+        info: living_entity_drops::LivingDropInfo,
+        source: Option<HeadSource>,
+        drops: &'a mut Vec<mod_api::ItemDrop>,
+    }
+    impl living_entity_drops::LivingEntityDrops for Context<'_> {
+        fn info(&self) -> &living_entity_drops::LivingDropInfo {
+            &self.info
+        }
+        fn can_drop_head(&self) -> Result<bool, String> {
+            Ok(self.source.as_ref().is_some_and(head_eligible))
+        }
+        fn claim_head_drop(&mut self) -> Result<bool, String> {
+            match &self.source {
+                Some(source) if head_eligible(source) => Ok(claim_head(source.killer)),
+                _ => Ok(false),
+            }
+        }
+        fn append_stack(&mut self, stack: player_api::StackData) -> Result<(), String> {
+            if stack.count == 0 {
+                return Err("death drop item unavailable or empty".into());
+            }
+            let Some(native) = native_stack(&stack) else { return Err("death drop item unavailable or empty".into()) };
+            // The woven form published the stack through the game's own item
+            // spawn, which draws its motion natively; an ItemDrop carries its
+            // motion explicitly and the bridge has no native random loan at
+            // this pin, so an appended drop starts still where it appears.
+            self.drops.push(mod_api::ItemDrop::new(native, self.info.position, [0.0; 3], 10));
+            Ok(())
+        }
+    }
+    let mut context = Context { info, source, drops: event.drops };
+    if let Err(error) = scoped(host, || living_entity_drops::dispatch(&mut context)) {
+        eprintln!("PlutoLib: living drop callback failed after prior effects: {error}");
+    }
+    mod_api::Flow::Continue
 }
 
 pub(crate) fn menu_links(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::MenuLinksEvent<'_>) {

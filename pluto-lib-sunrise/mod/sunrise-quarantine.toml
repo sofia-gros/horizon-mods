@@ -430,21 +430,6 @@ bindings = [
     { name = "face", ty = "&BakedFace", value = "face" },
 ]
 
-[[native.module]]
-id = "pluto-living-drops-game"
-file = "crates/sunrise-client/src/game/creatures.rs"
-name = "pluto_living_drops_game"
-source = "src/pluto-living-drops-game.rs"
-visibility = "pub(crate)"
-
-[[native.mixin]]
-id = "pluto-head-loot-gate"
-target = "sunrise_client_lib::mobs::drops::roll"
-kind = "HEAD"
-cancellable = true
-helper = "src/pluto-head-loot-gate.rs"
-bindings = [{ name = "table", ty = "&str", value = "table" }]
-
 [[native.mixin]]
 id = "pluto-entity-particle-kind"
 target = "sunrise_client_lib::mobs::cube::landing_splash"

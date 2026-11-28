@@ -20,8 +20,7 @@ this page is the feature-level summary.
 - Mob effects: applying effects on tick, and effect icons.
 - The mob-split dressing (extra children of a split mob lose their
   equipment/state dressing) and the projectile-impact game hooks.
-- Living-entity drops captured on the game side, the death-loot head
-  gate, and entity hurt handling on the game side.
+- Entity hurt handling on the game side.
 - Fall damage and landing: the fall/landing state machines, block
   fall contact, inside-motion and after-fall handling.
 - Entity spawn finalisation (spawners, raids, structure spawns),

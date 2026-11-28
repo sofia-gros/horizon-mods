@@ -51,7 +51,6 @@ Error classes: NR = `E_MIXIN_NOT_REPLACEABLE`, TM =
 | `pluto-entity-spawn-runtime` | mixin | TM | `sunrise_client::game::creatures::Game<'_>::spawn_mob_internal` | sunrise#5933 — spawn completion primitives |
 | `pluto-hanging-frame-from-nbt` | mixin | TM | `sunrise_client::entity_nbt::hanging::item_frame_from_nbt` | no dedicated filing — host re-derivation: the target functions are absent from the pinned function index |
 | `pluto-hanging-frame-hit` | mixin | TM | `sunrise_client::game::frames::Game<'_>::hit_frame` | no dedicated filing — host re-derivation: the target functions are absent from the pinned function index |
-| `pluto-head-loot-gate` | mixin | NR | `sunrise_client_lib::mobs::drops::roll` | sunrise#5941 — death-loot callback context (drop construction, head-claim verbs) |
 | `pluto-item-after-fall` | mixin | NR | `sunrise_client_lib::entities::ItemEntity::tick_move_before_block_effects` | sunrise#5074 — delivered upstream (PR #6073, living_travel_moved); returns at next re-pin + connection |
 | `pluto-item-color-layers` | mixin | NR | `sunrise_client_lib::item_render::ItemRenderer::resolve_with_rule` | sunrise#5951 — per-stack item retexture (baked item layers) |
 | `pluto-item-enchantability` | mixin | NR | `sunrise_items::enchant::Enchantments::enchantable_of` | sunrise#5945 — replaceable callers or hooks for item table functions (mining_speed / correct_for_drops / load_with) |
@@ -67,7 +66,6 @@ Error classes: NR = `E_MIXIN_NOT_REPLACEABLE`, TM =
 | `pluto-living-attributes-has` | mixin | NR | `sunrise_client_lib::mobs::finalize::has_modifier` | sunrise#5938 — participation in the live attribute computation |
 | `pluto-living-attributes-remove` | mixin | NR | `sunrise_client_lib::mobs::finalize::remove_modifier` | sunrise#5938 — participation in the live attribute computation |
 | `pluto-living-cause-fall` | mixin | NR | `sunrise_client_lib::mobs::living::Mob::cause_fall_damage_at` | sunrise#5939 — entity-class query overrides (attack damage, fall calculation, cause-fall) |
-| `pluto-living-drops-game` | module | MD | `crates/sunrise-client/src/game/creatures.rs` | sunrise#5941 — death-loot callback context (drop construction, head-claim verbs) |
 | `pluto-living-entity-attack` | mixin | NR | `sunrise_client_lib::mobs::cube::attack_damage` | sunrise#5939 — entity-class query overrides (attack damage, fall calculation, cause-fall) |
 | `pluto-living-entity-fall` | mixin | NR | `sunrise_client_lib::mobs::living::Mob::cause_fall_damage_at` | sunrise#5939 — entity-class query overrides (attack damage, fall calculation, cause-fall) |
 | `pluto-living-preview-flush` | mixin | TM | `sunrise_client::game::native_hooks::Game<'_>::native_screen_draw` | no dedicated filing — render-flush surface (ScreenRenderPostEvent sufficiency unverified at this pin) |
@@ -128,6 +126,24 @@ the same path. Consumer rewiring (`pluto-contact-effects` reads its
 queue through this peek) is that row's own work: its
 `crate::attachments::` import, `world.attachments` field and
 map-style calls are stale against the redesign independently.
+
+## Addendum 2026-11-28 — loot pair connected at the current pin
+
+`pluto-head-loot-gate` and `pluto-living-drops-game` (sunrise#5941)
+left this ledger without a re-pin: the pin-route audit found the
+routes already present at SDK ba1f24e4ad41 — the `loot_drops` v3 and
+`living_drops` v2 hooks. The woven entries are NOT restored to the
+manifest; the behaviours are connected in the mod_api bridge instead
+(`mod/src/hooks.rs`: the head gate and claim pool in `loot_drops`, the
+living-drop callback dispatch in `living_drops`; `mod/src/lib.rs`
+Hooks method). Their rows and quarantine blocks are deleted; the
+woven helper sources stay in `mod/src/` as the historical native
+form. Residuals of the bridge form: the claim pool is keyed by killer
+entity id with no per-wave reset for dead sources (the woven form's
+native wave state has no mod_api counterpart at this pin), and drops
+appended by living-drop callbacks start with zero velocity instead of
+the game's drawn spawn motion (no native random loan at this pin);
+pickup delay and position match the woven path.
 
 ## Return procedure
 

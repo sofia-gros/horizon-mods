@@ -201,6 +201,10 @@ impl mod_api::Hooks for Mod {
         hooks::loot_drops(host, event);
     }
 
+    fn living_drops(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::LivingDropsEvent<'_>) -> mod_api::Flow {
+        hooks::living_drops(host, event)
+    }
+
     fn menu_links(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::MenuLinksEvent<'_>) {
         hooks::menu_links(host, event);
     }
