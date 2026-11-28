@@ -741,8 +741,17 @@ fn register_menus(registrar: &mut dyn mod_api::Registrar) {
     for (menu, key) in menus {
         let subscribed = menu_subscribed(&key);
         registrar.menu_part(&menu, PlutoMenuPart { key: key.clone(), subscribed });
-        let factory = std::sync::Arc::new(PlutoMenuScreenFactory { key });
-        let _ = registrar.register_menu_screen(&menu, factory);
+        // A vanilla menu type already has the game's own screen: the
+        // registrar refuses a factory for it ("duplicate menu screen
+        // factory"), records the refusal, and startup then fails with
+        // "Mod parts refused". Only mod-owned menu types get the PlutoLib
+        // factory; a container on a vanilla type (e.g. the filter pipe on
+        // generic_9x2) is drawn by the vanilla screen and still gets its
+        // menu Part above.
+        if !mod_api::__private::is_vanilla_menu_type(&menu) {
+            let factory = std::sync::Arc::new(PlutoMenuScreenFactory { key });
+            let _ = registrar.register_menu_screen(&menu, factory);
+        }
     }
 }
 
