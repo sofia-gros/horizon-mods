@@ -503,12 +503,11 @@ kind = "HEAD"
 helper = "src/pluto-mob-effect-apply-tick.rs"
 bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
 
-[[native.mixin]]
-id = "pluto-break-context-head"
-target = "sunrise_client::game::native_hooks::Game<'_>::native_destroy_block"
-kind = "HEAD"
-helper = "src/pluto-break-context-head.rs"
-bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }, { name = "pos", ty = "[i32; 3]", value = "pos" }]
+# pluto-break-context-head was removed from this quarantine on
+# 2026-11-28: the break-context reach is connected through the mod_api
+# bridge hooks (break_block / block_drops / player_destroyed_block) at
+# the same pin, so the woven destroy entry is superseded and does not
+# return. See REDUCED-LEDGER.md, addendum 2026-11-28.
 
 # The only host-shaped item predicate boundary. Consumers see PlutoLib facts.
 [[native.mixin]]

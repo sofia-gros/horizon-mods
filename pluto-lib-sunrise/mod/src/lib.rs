@@ -213,6 +213,22 @@ impl mod_api::Hooks for Mod {
         hooks::left_click_block(host, event)
     }
 
+    fn break_block(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::BreakBlockEvent<'_>) -> mod_api::Flow {
+        hooks::break_block(host, event)
+    }
+
+    fn block_drops(&self, level: &dyn mod_api::LevelHost, event: &mut mod_api::BlockDropsEvent<'_>) -> mod_api::Flow {
+        hooks::block_drops(level, event)
+    }
+
+    fn player_destroyed_block(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerDestroyedBlockEvent) {
+        hooks::player_destroyed_block(host, event);
+    }
+
+    fn player_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+        hooks::player_tick_post(host, event);
+    }
+
     fn ingredient(&self, context: &dyn mod_api::DataLoadContext, event: &mut mod_api::IngredientEvent<'_>) -> Option<mod_api::IngredientDefinition> {
         let _ = context;
         hooks::ingredient(event)

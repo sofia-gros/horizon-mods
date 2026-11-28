@@ -470,3 +470,38 @@ contract's checked write collapses to that write's own refusal when
 the player's state is unavailable; `swing_hand` answers whether a
 swing started, where the canonical queue backend answered whether
 it queued.
+
+## Addendum 2026-11-28 — pluto-break-context-head connected via the bridge
+
+The `pluto-break-context-head` row (sunrise#5966) is connected at the
+same pin **ba1f24e4ad41** through the mod_api bridge rather than by
+restoring the woven entry: the native target `native_destroy_block`
+no longer exists (renamed upstream), and the destroy moment is
+carried by the `break_block` hook (cancel contract with
+`exp_to_drop`), with `block_drops` taking the removal-path
+experience sample and `player_destroyed_block` completing the AFTER
+half (it carries the removed block entity); the per-player tick
+flush is the backstop. The wiring lives in `mod/src/hooks.rs` /
+`mod/src/lib.rs`; the public API is unchanged, and
+PlayerBlockBreakEvents BEFORE / AFTER plus the block-experience
+callback now fire on Sunrise. The quarantine entry was removed from
+`mod/sunrise-quarantine.toml`; the helper source stays in `mod/src/`
+unused. The two snapshot support modules (`pluto-break-context`,
+`pluto-break-context-access`) remain in the shipped manifest but are
+dormant: their only consumer was the removed head, and the note they
+record lives in the game crate, which the mod-crate bridge cannot
+read.
+
+Residuals at this pin: the BEFORE context's `mined_block_entity` is
+None (no pre-destroy block-entity read reaches the bridge; the AFTER
+context receives the real compound from `player_destroyed_block`);
+`may_build` keeps the contract default (no server-side game-mode
+read at this pin; `creative` comes from the tick aim memory); queued
+extra breaks are recorded, but the drain has no break-capable level
+seam at this pin; `living_destroy_block` cancels have no pure
+consumer (PlayerBlockBreakEvents is player-only, as on the canonical
+line), so that hook is not wired. Verification: `cargo +1.99.1
+check --lib` clean and `cargo +1.99.1 test --lib` in `mod/` — 373
+passed, 0 failed (agent-side, private target dir). The package gate
+(`cargo sunrise-mod check`) is PC-side and was not run for this
+change.

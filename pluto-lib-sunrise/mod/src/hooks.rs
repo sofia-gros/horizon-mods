@@ -2152,6 +2152,258 @@ pub(crate) fn left_click_block(host: &mut dyn mod_api::ServerHost, event: &mut m
     mod_api::Flow::Continue
 }
 
+// The break family. The canonical bridge enters a player destroy through
+// its woven destroy entry; Sunrise carries the same moment as the
+// break_block hook (pin-verified: crates/sunrise-mod-vocab/src/hooks/
+// break_block.rs, engine entry native_break_block), so the seam ports
+// there. The destroy's experience rides the same hook family's removal
+// path: the canonical line samples it through its removal seam, and here
+// block_drops (the api-carrier drops computation, fired for player breaks
+// among others) takes that role. The AFTER half completes through
+// player_destroyed_block, which fires inside the destroy carrying the
+// removed block entity; the per-player tick flush is the backstop, the
+// canonical design's own fallback when no completion point fires.
+
+/// The acting player read once for a destroy: the breaker note and the
+/// break context both describe this read (the canonical bridge reads the
+/// acting record twice for the same values). The game mode has no
+/// server-side read at this pin, so creative comes from the tick aim
+/// memory and may_build keeps the contract default; the aim memory also
+/// supplies the dimension and the look vector behind yaw / pitch.
+struct ActingBreak {
+    player: player_api::ServerPlayer,
+    entity: i32,
+    dimension: String,
+    held: Option<player_api::StackData>,
+    offhand: Option<ItemStack>,
+    look: Option<[f64; 3]>,
+    creative: bool,
+}
+
+fn carried_stack(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef, slot: Option<usize>) -> Option<ItemStack> {
+    let slot = match slot {
+        Some(slot) => slot,
+        None => player.selected_slot(host)?,
+    };
+    player.with_inventory(host, |inventory| inventory.get(slot as u32).and_then(|view| view.project())).flatten()
+}
+
+fn acting_break(host: &mut dyn mod_api::ServerHost) -> Option<ActingBreak> {
+    let acting = host.players().acting_player()?;
+    let uuid = acting.uuid();
+    let name = LOGGED_IN.lock().ok().and_then(|players| players.iter().find(|(known, _)| *known == uuid).map(|(_, name)| name.clone())).unwrap_or_default();
+    let aim = entity_events_v1::aim_of(uuid);
+    let dimension = match aim.as_ref().map(|aim| aim.dimension.clone()) {
+        Some(dimension) if !dimension.is_empty() => dimension,
+        _ => acting.entity().level(host).map(|level| level.dimension_id().to_owned()).unwrap_or_default(),
+    };
+    let held = carried_stack(host, acting, None).map(|stack| read_stack(&stack));
+    let offhand = carried_stack(host, acting, Some(40));
+    Some(ActingBreak {
+        player: player_api::ServerPlayer { uuid, name },
+        entity: acting.entity().id() as i32,
+        dimension,
+        held,
+        offhand,
+        look: aim.as_ref().map(|aim| aim.look),
+        creative: aim.map(|aim| aim.creative).unwrap_or(false),
+    })
+}
+
+/// The break context for a destroy, in the canonical bridge's field order.
+/// The block entity is not readable before the destroy at this pin (the
+/// break event carries none and no host read reaches it), so
+/// mined_block_entity stays None here; the AFTER context receives the
+/// real compound from the destroyed-block event.
+fn break_context(pos: [i32; 3], state: Option<world_api_v1::BlockState>, acting: Option<ActingBreak>) -> events_interaction_v0::BlockBreakContext {
+    let mut context = events_interaction_v0::BlockBreakContext::at(pos);
+    context.state = state;
+    if let Some(acting) = acting {
+        context.dimension = acting.dimension;
+        context.held = acting.held;
+        context.equipment = entity_events_v1::equipment_of(acting.player.uuid);
+        context.face = LAST_DIG_FACE.lock().ok().and_then(|last| last.get(&acting.player.uuid).copied());
+        if let Some(look) = acting.look {
+            context.yaw = ((-look[0]).atan2(look[2]) * 180.0 / std::f64::consts::PI) as f32;
+            context.pitch = ((-look[1]).atan2((look[0] * look[0] + look[2] * look[2]).sqrt()) * 180.0 / std::f64::consts::PI) as f32;
+        }
+        context.creative = acting.creative;
+        if let Some(offhand) = &acting.offhand {
+            context.offhand_place_on = adventure_place_entries(offhand);
+            context.offhand_place_predicates = component_tag(offhand, "minecraft:can_place_on").and_then(nbt_from_tag).map(|nbt| events_interaction_v0::adventure_place_predicates(&nbt)).unwrap_or_default();
+        }
+        context.player = Some(acting.player);
+    }
+    context
+}
+
+/// Run one queued break's AFTER callbacks. Mirrors the canonical bridge:
+/// the held stack is read as it stands now, the way the game's own
+/// after-break consumers see the post-break inventory.
+fn run_pending_after(host: &mut dyn mod_api::ServerHost, entry: PendingBreak) {
+    let uuid = entry.player.uuid;
+    let held = host.player(uuid).and_then(|player| carried_stack(host, player, None)).map(|stack| read_stack(&stack));
+    let context = events_interaction_v0::BlockBreakContext {
+        pos: entry.pos,
+        dimension: entry.dimension,
+        state: entry.state,
+        player: Some(entry.player),
+        held,
+        equipment: entry.equipment,
+        actions: std::cell::RefCell::new(Vec::new()),
+        face: entry.face,
+        yaw: entry.yaw,
+        pitch: entry.pitch,
+        creative: entry.creative,
+        may_build: entry.may_build,
+        offhand_place_on: entry.offhand_place_on,
+        offhand_place_predicates: entry.offhand_place_predicates,
+        mined_block_entity: entry.mined_block_entity,
+        extra_breaks: std::cell::RefCell::new(Vec::new()),
+    };
+    scoped(host, || events_interaction_v0::after_block_break(&context));
+    let actions = context.actions.take();
+    if !actions.is_empty() {
+        apply_player_actions(host, uuid, actions);
+    }
+}
+
+/// Complete one player's queued breaks whose block is verifiably gone:
+/// the state is re-read, and a break whose block still reads as it did is
+/// skipped (the destroy was vetoed after all, or never happened). The
+/// canonical bridge's tick flush, unchanged.
+fn flush_block_breaks(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    let due: Vec<PendingBreak> = match PENDING_BREAKS.lock() {
+        Ok(mut pending) => {
+            let (due, rest) = std::mem::take(&mut *pending).into_iter().partition(|entry| entry.player.uuid == uuid);
+            *pending = rest;
+            due
+        }
+        Err(_) => return,
+    };
+    for entry in due {
+        let now = host.level(&entry.dimension).and_then(|level| level.block_state(host, entry.pos)).and_then(|state| host.block_state_string(state)).and_then(|text| world_api_v1::BlockState::parse(&text).ok());
+        if now.is_none() || now == entry.state {
+            continue;
+        }
+        run_pending_after(host, entry);
+    }
+}
+
+pub(crate) fn break_block(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::BreakBlockEvent<'_>) -> mod_api::Flow {
+    // A game-cancelled destroy still queues behind earlier listeners; the
+    // bridge never clears a refusal it did not make.
+    let pre_cancelled = event.cancelled;
+    let acting = acting_break(host);
+    // The breaker note comes before everything, the way the canonical
+    // bridge orders it: the removal path samples the note, and a note
+    // taken here is what lets a later drops computation credit the break.
+    if events_interaction_v0::block_experience_heard() {
+        if let Some(acting) = &acting {
+            events_interaction_v0::note_block_breaker(&acting.dimension, event.pos, events_interaction_v0::BlockBreaker { uuid: acting.player.uuid, name: acting.player.name.clone(), entity: acting.entity, held: acting.held.clone(), creative: acting.creative });
+        }
+    }
+    if !events_interaction_v0::block_break_heard() {
+        return mod_api::Flow::Continue;
+    }
+    let state = host.block_state_string(event.state).and_then(|text| world_api_v1::BlockState::parse(&text).ok());
+    let context = break_context(event.pos, state, acting);
+    if let Some(player) = &context.player {
+        flush_block_breaks(host, player.uuid);
+    }
+    let allowed = scoped(host, || events_interaction_v0::before_block_break(&context));
+    if !allowed {
+        events_interaction_v0::clear_block_breaker(&context.dimension, event.pos);
+    }
+    let actions = context.actions.take();
+    if let (Some(player), false) = (&context.player, actions.is_empty()) {
+        apply_player_actions(host, player.uuid, actions);
+    }
+    if allowed {
+        for extra in context.extra_breaks.take() {
+            events_interaction_v0::queue_extra_break(&context.dimension, extra);
+        }
+    }
+    // Queue the AFTER half only for a break the game will actually run:
+    // a vetoed or already-refused destroy never completes, so its entry
+    // could only complete against a later, unrelated break at the spot.
+    let pending = match (allowed && !pre_cancelled, context.player) {
+        (true, Some(player)) if events_interaction_v0::after_block_break_heard() => Some(PendingBreak { pos: event.pos, dimension: context.dimension.clone(), state: context.state, player, equipment: context.equipment.clone(), face: context.face, yaw: context.yaw, pitch: context.pitch, creative: context.creative, may_build: context.may_build, offhand_place_on: context.offhand_place_on.clone(), offhand_place_predicates: context.offhand_place_predicates.clone(), mined_block_entity: context.mined_block_entity.clone() }),
+        _ => None,
+    };
+    if let (Some(pending), Ok(mut waiting)) = (pending, PENDING_BREAKS.lock()) {
+        if waiting.len() >= 64 {
+            waiting.remove(0);
+        }
+        waiting.push(pending);
+    }
+    if !allowed {
+        event.cancelled = true;
+        return mod_api::Flow::Cancel;
+    }
+    mod_api::Flow::Continue
+}
+
+/// The destroy completed: complete the queued breaks at the spot. The
+/// event fires inside the destroy and carries the removed block entity,
+/// which becomes the AFTER context's mined_block_entity — the one field
+/// the BEFORE context cannot fill at this pin.
+pub(crate) fn player_destroyed_block(host: mod_api::HostSide, event: &mut mod_api::PlayerDestroyedBlockEvent) {
+    let mod_api::HostSide::Server(host) = host else { return };
+    if !events_interaction_v0::after_block_break_heard() {
+        return;
+    }
+    let acting = host.players().acting_player();
+    let uuid = acting.map(|player| player.uuid());
+    let dimension = acting.and_then(|player| player.entity().level(host)).map(|level| level.dimension_id().to_owned());
+    let due: Vec<PendingBreak> = match PENDING_BREAKS.lock() {
+        Ok(mut pending) => {
+            let (due, rest) = std::mem::take(&mut *pending).into_iter().partition(|entry| entry.pos == event.pos && uuid.map_or(true, |uuid| entry.player.uuid == uuid) && dimension.as_ref().map_or(true, |dimension| entry.dimension == *dimension));
+            *pending = rest;
+            due
+        }
+        Err(_) => return,
+    };
+    for mut entry in due {
+        if let Some(compound) = &event.block_entity {
+            entry.mined_block_entity = Some(compound_from_tag(compound));
+        }
+        run_pending_after(host, entry);
+    }
+}
+
+/// The per-player flush backstop: a queued break whose completion event
+/// never fired still completes once its block verifiably reads changed.
+pub(crate) fn player_tick_post(host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+    let mod_api::HostSide::Server(host) = host else { return };
+    if !events_interaction_v0::after_block_break_heard() {
+        return;
+    }
+    flush_block_breaks(host, event.player.uuid());
+}
+
+/// The removal-path experience sample. block_drops fires while the game
+/// computes a destroyed block's drops — for player breaks among others —
+/// and carries the experience the game settled on; the noted breaker for
+/// the spot, taken here, is credited through the pure callback. The drops
+/// themselves are never touched.
+pub(crate) fn block_drops(_level: &dyn mod_api::LevelHost, event: &mut mod_api::BlockDropsEvent<'_>) -> mod_api::Flow {
+    if !events_interaction_v0::block_experience_heard() {
+        return mod_api::Flow::Continue;
+    }
+    let dimension = event.dimension.key().id();
+    let pos = [event.pos.x, event.pos.y, event.pos.z];
+    let Some(breaker) = events_interaction_v0::take_block_breaker(dimension, pos) else {
+        return mod_api::Flow::Continue;
+    };
+    if breaker.creative {
+        return mod_api::Flow::Continue;
+    }
+    let context = events_interaction_v0::BlockExperienceContext { pos, dimension: dimension.to_owned(), player: Some(player_api::ServerPlayer { uuid: breaker.uuid, name: breaker.name.clone() }), player_entity: breaker.entity, held: breaker.held, experience: std::cell::Cell::new(event.experience) };
+    event.experience = events_interaction_v0::block_experience(&context);
+    mod_api::Flow::Continue
+}
+
 pub(crate) fn ingredient(event: &mut mod_api::IngredientEvent<'_>) -> Option<mod_api::IngredientDefinition> {
     let data = json_from_compound(&compound_from_tag(event.data));
     let items = recipe_api_v1::ingredient_items(event.kind, &data)?;
