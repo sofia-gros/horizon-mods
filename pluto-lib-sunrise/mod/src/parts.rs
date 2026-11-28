@@ -122,7 +122,9 @@ fn be_subscribed(blocks: &[String]) -> &'static [Option<mod_api::HookId>] {
 }
 
 /// The BlockPart hooks one block entity type subscribes: the two use
-/// answers, for the blocks whose pure type answers a use. Placement is
+/// answers, for the blocks whose pure type answers a use or declares a
+/// menu (a declared menu opens on use, so the part must hear the click
+/// even when the type has no use hook of its own). Placement is
 /// deliberately not here: the BlockPart `on_place` hook hears every state
 /// write (a `/setblock`, a piston move) and carries neither the placed
 /// stack nor the placer, so it cannot serve the pure place contract —
@@ -130,7 +132,7 @@ fn be_subscribed(blocks: &[String]) -> &'static [Option<mod_api::HookId>] {
 fn block_subscribed(blocks: &[String]) -> &'static [Option<mod_api::HookId>] {
     use mod_api::hook_ids as ids;
     let mut hooks: Vec<Option<mod_api::HookId>> = Vec::new();
-    if blocks.iter().any(|b| block_entity_api_v1::has_use_hook(b)) {
+    if blocks.iter().any(|b| block_entity_api_v1::has_use_hook(b) || block_entity_api_v1::menu(b).is_some()) {
         hooks.push(ids::use_item_on);
         hooks.push(ids::use_without_item);
     }
@@ -177,38 +179,55 @@ impl PlutoBlockEntityPart {
         let host_ref: &dyn mod_api::Host = host;
         let block = parse_state_text(&host_ref.block_state_string(state)?).0;
         if !self.blocks.iter().any(|owned| owned == &block) { return None }
-        if !block_entity_api_v1::has_use_hook(&block) { return None }
+        // The part answers a use when the pure type answers one itself, and
+        // when it only declares a menu: declaring one is the promise that
+        // the game opens it when the block is used, and on this host that
+        // open is the mod's to make (player.open_menu, as the menu part's
+        // switch does below).
+        let opens_menu = block_entity_api_v1::menu(&block).is_some();
+        if !block_entity_api_v1::has_use_hook(&block) && !opens_menu { return None }
         let player = host.player(click.player)?;
         let level = player.level(host_ref)?;
         let entity = host.block_entity(level, click.pos)?;
-        let snapshot = host_snapshot(host_ref, entity, click.pos, &block)?;
-        let held = click.stack.and_then(|stack| crate::hooks::slot_of(stack));
-        // The click itself carries no sneaking fact; the player's own
-        // secondary-use state at this moment is the contract's field
-        // (vanilla `isSecondaryUseActive`). Where the host cannot say,
-        // the click reads as not sneaking.
-        let sneaking = player.is_secondary_use_active(host_ref).unwrap_or(false);
-        let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
-        let outcome = crate::hooks::scoped_be(host, || {
-            block_entity_api_v1::BlockEntityTypeRegistry::use_block(&block, click.pos, &mut data, &mut items, held.clone(), sneaking)
-        })?;
-        if !snapshot.commit_host(host, entity, &data, &items) { return None }
-        if outcome.held != held {
-            let _ = mod_api::LivingRef::new(player.entity()).set_hand_item(host, click.hand, crate::hooks::native_slot(outcome.held.clone()));
-        }
-        for given in &outcome.give {
-            if let Some(stack) = crate::hooks::native_slot(Some(given.clone())) {
-                if let Ok(Some(rest)) = player.give_stack(host, stack) {
-                    let _ = player.drop_stack(host, rest, false);
+        let mut answered = None;
+        if block_entity_api_v1::has_use_hook(&block) {
+            let snapshot = host_snapshot(host_ref, entity, click.pos, &block)?;
+            let held = click.stack.and_then(|stack| crate::hooks::slot_of(stack));
+            // The click itself carries no sneaking fact; the player's own
+            // secondary-use state at this moment is the contract's field
+            // (vanilla `isSecondaryUseActive`). Where the host cannot say,
+            // the click reads as not sneaking.
+            let sneaking = player.is_secondary_use_active(host_ref).unwrap_or(false);
+            let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
+            let outcome = crate::hooks::scoped_be(host, || {
+                block_entity_api_v1::BlockEntityTypeRegistry::use_block(&block, click.pos, &mut data, &mut items, held.clone(), sneaking)
+            })?;
+            if !snapshot.commit_host(host, entity, &data, &items) { return None }
+            if outcome.held != held {
+                let _ = mod_api::LivingRef::new(player.entity()).set_hand_item(host, click.hand, crate::hooks::native_slot(outcome.held.clone()));
+            }
+            for given in &outcome.give {
+                if let Some(stack) = crate::hooks::native_slot(Some(given.clone())) {
+                    if let Ok(Some(rest)) = player.give_stack(host, stack) {
+                        let _ = player.drop_stack(host, rest, false);
+                    }
                 }
             }
+            answered = Some(match outcome.result {
+                ActionResult::Success => mod_api::InteractionResult::SuccessServer,
+                ActionResult::Consume | ActionResult::ConsumePartial => mod_api::InteractionResult::Consume,
+                ActionResult::Pass => mod_api::InteractionResult::Pass,
+                ActionResult::Fail => mod_api::InteractionResult::Fail,
+            });
+            // A hook that decided the click keeps it. Only a pass leaves
+            // the click to the block's own behaviour, which for a type
+            // that declares a menu is the window opening below.
+            if outcome.result != ActionResult::Pass { return answered }
         }
-        Some(match outcome.result {
-            ActionResult::Success => mod_api::InteractionResult::SuccessServer,
-            ActionResult::Consume | ActionResult::ConsumePartial => mod_api::InteractionResult::Consume,
-            ActionResult::Pass => mod_api::InteractionResult::Pass,
-            ActionResult::Fail => mod_api::InteractionResult::Fail,
-        })
+        if opens_menu && matches!(player.open_menu(host, entity), Ok(true)) {
+            return Some(mod_api::InteractionResult::SuccessServer);
+        }
+        answered
     }
 }
 
@@ -1553,6 +1572,23 @@ pub(crate) fn create_skull_models(event: &mut mod_api::CreateSkullModelsEvent<'_
 #[cfg(test)]
 mod tests {
     use super::preview_equipment_key;
+
+    #[test]
+    fn a_type_that_only_declares_a_menu_still_hears_the_use_hooks() {
+        use crate::pure::base::Identifier;
+        use crate::pure::block_entity_api_v1::{BlockEntityType, BlockEntityTypeRegistry};
+        let id = |text: &str| Identifier::parse(text).unwrap();
+        // The filter pipe's shape: slots and a declared menu, no use hook.
+        // The part must still hear both use hooks, or the click that should
+        // open the window never reaches the bridge at all.
+        BlockEntityTypeRegistry::register(BlockEntityType::new(id("test:menu_only")).item_slots(18).menu("minecraft:generic_9x2"));
+        BlockEntityTypeRegistry::register(BlockEntityType::new(id("test:no_use_no_menu")));
+        let hooks = super::block_subscribed(&["test:menu_only".to_string()]);
+        // HookId carries no PartialEq; match the variants themselves.
+        assert!(hooks.iter().any(|hook| matches!(hook, Some(mod_api::HookId::UseItemOn))), "a menu-only type hears use_item_on");
+        assert!(hooks.iter().any(|hook| matches!(hook, Some(mod_api::HookId::UseWithoutItem))), "a menu-only type hears use_without_item");
+        assert!(super::block_subscribed(&["test:no_use_no_menu".to_string()]).is_empty(), "a type with neither a use hook nor a menu hears no use hooks");
+    }
 
     #[test]
     fn preview_items_go_to_their_equipment_slot_else_the_left_hand() {
