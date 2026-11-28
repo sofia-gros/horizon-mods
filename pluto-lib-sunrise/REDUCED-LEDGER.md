@@ -363,3 +363,64 @@ manifest is untouched. Return procedure addition: when restoring a
 relocated entry, move its file back from mod/quarantine-src/ to
 mod/src/ together with the manifest entry. Shipped-package source
 count after the move: 484.
+
+## Addendum 2026-11-28 — HUD/screen family connected via the bridge
+
+Two of the three rows grouped around sunrise#5962 are connected at
+the same pin **ba1f24e4ad41** through the mod_api bridge rather than
+by restoring the woven entries; the third row stays quarantined
+because its contract check failed (below). The wiring lives in
+`mod/src/parts.rs` / `mod/src/lib.rs`; the public API is unchanged.
+
+`pluto-living-preview-flush` (with its support modules
+`pluto-living-preview-api` / `pluto-living-preview`): the pure
+`ScreenCanvas::living` call now queues the preview in the bridge,
+and the queue is flushed at the end of the same menu draw through
+the mod_api draw surface (`DrawContext::entity` with a `GuiEntity`
+loaded from data). Only the armor stand is built (the only kind
+with a host renderer, as the pure contract states); equipment is
+placed by the item's equippable slot into the entity's `equipment`
+compound, anything else into the left hand, and `ShowArms` /
+`NoBasePlate` ride the same data compound. The quarantine entries
+were removed from `mod/sunrise-quarantine.toml`.
+
+`pluto-effect-icon-head` (with its support module
+`pluto-effect-icon`): the woven publish-at-HUD-head snapshot is
+unnecessary in the bridge — the mod_api effect record carries
+`show_icon` natively, and the beneficial flag comes from the effect
+category read. The real gap was that the pure HUD draw had no
+caller at all: the bridge now runs `hud_api_v1::draw_hud` from the
+`render_gui_post` hook with inputs read live from the local player
+(inventory and equipment slots, spectator flag, main arm, active
+effects), and queued living previews are also flushed at the end of
+a screen draw (`screen_render_post`). The quarantine entries were
+removed. `pluto-effect-icon-access` remains in the shipped manifest
+but is dormant: its only writer was the removed snapshot module;
+removing a manifested module is release-pass package surgery, not
+part of this connection.
+
+`pluto-map-face-flush` (with `pluto-map-face`): **contract check
+failed at this pin; the row stays quarantined.** The pure contract
+draws the filled map's rendered face at a position, but at this pin
+the rendered map texture lives in the game's GUI atlas under
+internal sprite names (`sunrise/map<slot>`) whose slot is assigned
+by the game's own allocator and is not exposed through the mod_api,
+so no stable name exists for the draw surface; and the colour data
+behind the face is readable only on the server side
+(`level_visit_map_data` — the client returns Unavailable), with no
+client map-data read in the pin's host areas. Upstream main has no
+map draw surface either (checked 2026-11-28); the gap stays with
+the existing upstream ask #5962.
+
+Residuals at this pin: the preview's on-screen size and centring
+are the adapter's approximation (the pure contract fixes the rect
+and yaw, not pixels); the HUD pass runs only when a consumer HUD
+is registered. Upstream delta: on main, the gui_layer / screen
+render hook events moved to a new target path
+(`sunrise_client_gameplay::game::native_hooks::base::ClientGame`);
+the hook contract itself is unchanged, and the pin shape is what
+ships. Verification: `cargo +1.99.1 check --lib` clean and
+`cargo +1.99.1 test --lib` in `mod/` — 374 passed, 0 failed
+(baseline 373 + 1 new; agent-side, private target dir). The package
+gate (`cargo sunrise-mod check` / weave-plan) is PC-side and was
+not run for this change.

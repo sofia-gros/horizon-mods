@@ -25,8 +25,8 @@ use crate::pure::block_api_v1::Direction;
 use crate::pure::block_entity_api_v1::{self, BlockEntityType, ItemSlot};
 use crate::pure::block_entity_renderer_api_v1::{self, BlockEntityCanvas};
 use crate::pure::player_api::ServerPlayer;
-use crate::pure::screen_handler_api_v1::ScreenCanvas;
-use crate::pure::{color_provider_api_v1, screen_handler_api_v1, skull_model_registry};
+use crate::pure::screen_handler_api_v1::{LivingPreview, ScreenCanvas};
+use crate::pure::{color_provider_api_v1, hud_api_v1, screen_handler_api_v1, skull_model_registry};
 
 /// Declares the block entity types, containers, fluid tanks, menu Parts and
 /// menu screens of everything the pure registries currently hold, and
@@ -797,9 +797,12 @@ impl mod_api::MenuScreenFactory for PlutoMenuScreenFactory {
             recipe_book_big_result: false,
         });
         Some(screen
-            .with_draw(move |_host, frame, draw| {
-                let mut canvas = GuiCanvas { draw };
-                screen_handler_api_v1::draw(&draw_key, frame.origin, frame.data, [frame.pointer[0] as f32, frame.pointer[1] as f32], &mut canvas);
+            .with_draw(move |host, frame, draw| {
+                {
+                    let mut canvas = GuiCanvas { draw: &mut *draw };
+                    screen_handler_api_v1::draw(&draw_key, frame.origin, frame.data, [frame.pointer[0] as f32, frame.pointer[1] as f32], &mut canvas);
+                }
+                flush_queued_previews(host, draw);
             })
             .with_click(move |_host, frame, right| {
                 screen_handler_api_v1::click(&click_key, frame.at, right, frame.data)
@@ -815,7 +818,15 @@ impl mod_api::MenuScreenFactory for PlutoMenuScreenFactory {
 /// A pure [`ScreenCanvas`] over the game's menu drawing surface. Sprites are
 /// the GUI atlas's (the surface's own sprite call); the block/item atlas
 /// sprite call has no native counterpart and stays the pure default (nothing
-/// drawn), as do the 3D scene calls.
+/// drawn), as do the 3D scene calls. A living preview cannot be drawn from
+/// the canvas either — making the figure needs the host — so it queues for
+/// the flush at the end of the draw (see [`flush_queued_previews`]). The map
+/// face stays the pure default too: at this pin the face's texture sits in
+/// the GUI atlas under a slot name the game assigns internally
+/// (`sunrise/map<slot>`), the slot-to-map assignment is not exposed, and the
+/// map's colours are readable only on the server — no client canvas surface
+/// addresses a filled map's face (the `pluto-map-face-flush` gap, recorded
+/// in REDUCED-LEDGER.md).
 struct GuiCanvas<'a> {
     draw: &'a mut dyn mod_api::DrawContext,
 }
@@ -841,6 +852,165 @@ impl ScreenCanvas for GuiCanvas<'_> {
     }
 
     fn text_width(&self, text: &str) -> f32 { self.draw.text_width(text) }
+
+    fn living(&mut self, rect: [f32; 4], preview: &LivingPreview) {
+        queue_preview(rect, preview.clone());
+    }
+}
+
+// ---- Queued living previews ----
+
+/// Living previews a canvas asked for during a draw, waiting for the flush
+/// at the end of that draw: the draw itself holds only the drawing surface,
+/// while making the figure needs the host (the item's equipment slot, the
+/// stack's saved form), so the figure is built and drawn when the draw
+/// ends — the bridge form of the woven `pluto-living-preview` flush at the
+/// screen draw's return.
+static QUEUED_PREVIEWS: Mutex<Vec<([f32; 4], LivingPreview)>> = Mutex::new(Vec::new());
+
+fn queue_preview(rect: [f32; 4], preview: LivingPreview) {
+    if let Ok(mut queue) = QUEUED_PREVIEWS.lock() {
+        queue.push((rect, preview));
+    }
+}
+
+fn take_queued_previews() -> Vec<([f32; 4], LivingPreview)> {
+    QUEUED_PREVIEWS.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default()
+}
+
+/// The equipment slot key a preview's item is placed under: the slot the
+/// item is equipped to, else the off hand — the pure contract's "a worn
+/// piece on its part of the figure, anything else in the left hand" (the
+/// figure is right-handed, as the smithing preview's stand is).
+fn preview_equipment_key(equippable: Option<&str>) -> &'static str {
+    match equippable {
+        Some("head") => "head",
+        Some("chest") => "chest",
+        Some("legs") => "legs",
+        Some("feet") => "feet",
+        Some("body") => "body",
+        Some("saddle") => "saddle",
+        Some("mainhand") => "mainhand",
+        _ => "offhand",
+    }
+}
+
+/// The native figure for a queued preview, or none when the host has no
+/// renderer for it: at this pin only the armor stand is drawn, exactly the
+/// pure contract's reach (another kind draws nothing). The stand's data is
+/// the game's own entity shape (26.3): its stance flags and an `equipment`
+/// compound holding the item under its slot key, the stack in its saved
+/// form (`ItemStack::to_nbt`, the `ItemStack.CODEC` compound the game's
+/// equipment reader parses).
+fn preview_entity(host: &dyn mod_api::Host, preview: &LivingPreview) -> Option<mod_api::GuiEntity> {
+    if preview.kind.to_string() != "minecraft:armor_stand" {
+        return None;
+    }
+    let mut data = NbtCompound::new();
+    data.insert("ShowArms".to_owned(), Nbt::Byte(i8::from(preview.arms)));
+    data.insert("NoBasePlate".to_owned(), Nbt::Byte(i8::from(!preview.base_plate)));
+    if let Some(item) = &preview.item {
+        if let Some(stack) = crate::hooks::native_slot(Some(item.clone())) {
+            let key = preview_equipment_key(mod_api::ItemResource::of(&stack).equippable_slot(host).as_deref());
+            if let Some(nbt) = stack.to_nbt(host) {
+                let mut equipment = NbtCompound::new();
+                equipment.insert(key.to_owned(), Nbt::Compound(crate::hooks::compound_from_tag(&nbt)));
+                data.insert("equipment".to_owned(), Nbt::Compound(equipment));
+            }
+        }
+    }
+    Some(mod_api::GuiEntity::with_data(preview.kind.to_string(), crate::hooks::compound_to_tag(&data)))
+}
+
+/// Draws every queued preview into the finished draw's surface and empties
+/// the queue: the flush the woven seam ran at the end of the HUD and screen
+/// draws. The figure stands in the queued rect at two blocks to its height
+/// (an armor stand is a shade under two blocks tall), turned as the
+/// preview names.
+pub(crate) fn flush_queued_previews(host: &dyn mod_api::Host, draw: &mut dyn mod_api::DrawContext) {
+    for (rect, preview) in take_queued_previews() {
+        let Some(entity) = preview_entity(host, &preview) else { continue };
+        let view = mod_api::GuiEntityView::new(
+            rect,
+            (rect[3] - rect[1]) / 2.0,
+            0.0,
+            mod_api::GuiEntityLook::Turned { yaw: preview.yaw, pitch: 0.0 },
+        );
+        if view.is_drawable() {
+            let _ = draw.entity(&entity, view);
+        }
+    }
+}
+
+// ---- The HUD pass ----
+
+/// The local player's state as the pure HUD draw takes it: the inventory
+/// the client last saw synced (hotbar first, then the main inventory), what
+/// the player wears and holds, whether it is a spectator, and its active
+/// effects. The effects come through the mod API's own effect read, whose
+/// `show_icon` is vanilla's flag itself — the woven `pluto-effect-icon-head`
+/// published a snapshot at the head of every HUD draw because the game's
+/// own effect read carried no icon flag; the mod API's read carries it, so
+/// the bridge reads the flags in place and no snapshot is published.
+fn hud_inputs(host: &dyn mod_api::ClientHost) -> (Vec<Option<ItemSlot>>, hud_api_v1::HudEquipment, bool, Vec<hud_api_v1::HudEffect>) {
+    let mut inventory: Vec<Option<ItemSlot>> = Vec::new();
+    let mut equipment = hud_api_v1::HudEquipment::default();
+    let mut effects: Vec<hud_api_v1::HudEffect> = Vec::new();
+    let Some(player) = host.local_player() else {
+        return (inventory, equipment, false, effects);
+    };
+    let spectator = player.is_spectator(host).unwrap_or(false);
+    let entity = player.entity();
+    equipment.right_handed = !matches!(entity.main_arm(host), Some(mod_api::MainHand::Left));
+    if let Some(slots) = player.with_inventory(host, |view| {
+        (0..41).map(|slot| view.get(slot).and_then(|stack| stack.project()).and_then(|stack| crate::hooks::slot_of(&stack))).collect::<Vec<_>>()
+    }) {
+        inventory = slots[..36].to_vec();
+        equipment.feet = slots[36].clone();
+        equipment.legs = slots[37].clone();
+        equipment.chest = slots[38].clone();
+        equipment.head = slots[39].clone();
+        equipment.offhand = slots[40].clone();
+    }
+    if let Some(selected) = player.selected_slot(host) {
+        equipment.main_hand = inventory.get(selected).cloned().flatten();
+    }
+    if let Some(living) = host.living(entity) {
+        let mut found: Vec<mod_api::ActiveEffect> = Vec::new();
+        let _ = living.visit_effects(host, &mut |effect| {
+            found.push(effect);
+            core::ops::ControlFlow::Continue(())
+        });
+        effects = found
+            .iter()
+            .map(|effect| hud_api_v1::HudEffect {
+                beneficial: matches!(effect.id.category(host), Some(mod_api::EffectCategory::Beneficial)),
+                visible: effect.show_icon,
+            })
+            .collect();
+    }
+    (inventory, equipment, spectator, effects)
+}
+
+/// The `render_gui_post` hook body: after the whole HUD walk, the pure HUD
+/// callbacks draw over the HUD with the local player's state, and the
+/// previews they queued flush into the same surface — the bridge form of
+/// the woven head-of-HUD publish and end-of-HUD flush in one pass.
+pub(crate) fn render_gui_post(host: &dyn mod_api::ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+    if hud_api_v1::has_hud() {
+        let (inventory, equipment, spectator, effects) = hud_inputs(host);
+        let size = event.draw.size();
+        let mut canvas = GuiCanvas { draw: &mut *event.draw };
+        hud_api_v1::draw_hud(&mut canvas, size, &inventory, &equipment, spectator, &effects);
+    }
+    flush_queued_previews(host, &mut *event.draw);
+}
+
+/// The `screen_render_post` hook body: a screen has drawn itself, so the
+/// previews its draw queued (through a canvas outside the menu Part's own
+/// draw) flush over it.
+pub(crate) fn screen_render_post(host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenRenderPostEvent<'_>) {
+    flush_queued_previews(host, &mut *event.draw);
 }
 
 // ---- Item menu seeds ----
@@ -979,5 +1149,20 @@ pub(crate) fn create_skull_models(event: &mut mod_api::CreateSkullModelsEvent<'_
             layer: definition.layer,
             texture: definition.texture.to_string(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_equipment_key;
+
+    #[test]
+    fn preview_items_go_to_their_equipment_slot_else_the_left_hand() {
+        for slot in ["head", "chest", "legs", "feet", "body", "saddle", "mainhand"] {
+            assert_eq!(preview_equipment_key(Some(slot)), slot, "a worn piece goes on its part of the figure");
+        }
+        assert_eq!(preview_equipment_key(Some("offhand")), "offhand");
+        assert_eq!(preview_equipment_key(None), "offhand", "anything else goes in the left hand");
+        assert_eq!(preview_equipment_key(Some("not-a-slot")), "offhand");
     }
 }

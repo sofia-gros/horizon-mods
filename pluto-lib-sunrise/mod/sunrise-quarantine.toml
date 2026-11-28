@@ -483,12 +483,12 @@ bindings = [
     { name = "env", ty = "&dyn ItemEnv", value = "env" },
 ]
 
-[[native.mixin]]
-id = "pluto-living-preview-flush"
-target = "sunrise_client::game::native_hooks::Game<'_>::native_screen_draw"
-kind = "RETURN"
-helper = "quarantine-src/pluto-living-preview-flush.rs"
-bindings = [{ name = "value", ty = "()", value = "$value" }, { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" }, { name = "batch", ty = "&mut sunrise_client::hud::HudBatch", value = "batch" }]
+# pluto-living-preview-flush was removed from this quarantine on
+# 2026-11-28: the living-preview reach is connected through the mod_api
+# bridge (the canvas queues previews; the flush at the end of the menu,
+# screen and HUD draws builds the figure through DrawContext::entity), so
+# the woven screen-draw entry is superseded and does not return. See
+# REDUCED-LEDGER.md, addendum 2026-11-28 (HUD/screen family).
 
 [[native.mixin]]
 id = "pluto-map-face-flush"
@@ -573,12 +573,11 @@ bindings = [
  { name = "creative", ty = "bool", value = "creative" }
 ]
 
-[[native.mixin]]
-id = "pluto-effect-icon-head"
-target = "sunrise_client::game::native_hooks::Game<'_>::native_hud"
-kind = "HEAD"
-helper = "quarantine-src/pluto-effect-icon-head.rs"
-bindings = [{ name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" }]
+# pluto-effect-icon-head was removed from this quarantine on 2026-11-28:
+# the HUD pass is connected through the mod_api bridge (render_gui_post),
+# whose effect read carries vanilla's showIcon flag natively, so the woven
+# head-of-HUD publish is superseded and does not return. See
+# REDUCED-LEDGER.md, addendum 2026-11-28 (HUD/screen family).
 
 [[native.mixin]]
 id = "send-custom-data"
@@ -1598,19 +1597,11 @@ name = "pluto_retexture_item"
 source = "src/pluto-retexture-item.rs"
 visibility = "pub"
 
-[[native.module]]
-id = "pluto-living-preview-api"
-file = "crates/sunrise-client/src/game.rs"
-name = "pluto_living_preview"
-source = "quarantine-src/pluto-living-preview-api.rs"
-visibility = "pub"
-
-[[native.module]]
-id = "pluto-living-preview"
-file = "crates/sunrise-client/src/crafting/native_hooks.rs"
-name = "pluto_living_preview"
-source = "quarantine-src/pluto-living-preview.rs"
-visibility = "pub(crate)"
+# The pluto-living-preview-api / pluto-living-preview modules were removed
+# from this quarantine on 2026-11-28 with the flush entry above: the queue
+# and the flush live in the mod crate's bridge now (parts.rs), not in
+# game-side modules. Their sources stay in quarantine-src/ unused, per
+# ledger convention.
 
 # Menu switches a mod's menu button asked for (a tabbed table's tab): the press queues them
 # through the mod API, and the flush at the end of the press applies them with the game at
@@ -1756,12 +1747,12 @@ name = "pluto_map_tick"
 source = "quarantine-src/pluto-map-tick.rs"
 visibility = "pub(crate)"
 
-[[native.module]]
-id = "pluto-effect-icon"
-file = "crates/sunrise-client/src/crafting/native_hooks.rs"
-name = "pluto_effect_icon"
-source = "quarantine-src/pluto-effect-icon.rs"
-visibility = "pub(crate)"
+# The pluto-effect-icon module was removed from this quarantine on
+# 2026-11-28 with the head entry above: nothing publishes the icon
+# snapshot any more. The pluto-effect-icon-access store stays in the
+# shipped manifest (sunrise-mod.toml), dormant — its only writer was this
+# module; removing a manifested module is package surgery for a release
+# pass, not this lane.
 
 # The throw sound: the game plays the vanilla snowball throw for every thrown type (Game::throw_item), where
 # Java plays the type's own sound (tconstruct:throw.throwball / throw.shuriken, NEUTRAL, 0.5, pitch

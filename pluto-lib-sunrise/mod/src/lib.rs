@@ -300,4 +300,12 @@ impl mod_api::Hooks for Mod {
         let _ = host;
         hooks::screen_closing(event);
     }
+
+    fn render_gui_post(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+        parts::render_gui_post(host, event);
+    }
+
+    fn screen_render_post(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenRenderPostEvent<'_>) {
+        parts::screen_render_post(host, event);
+    }
 }
