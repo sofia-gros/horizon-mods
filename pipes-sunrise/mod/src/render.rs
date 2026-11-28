@@ -54,6 +54,11 @@ pub fn transit_position(transit: &Transit, partial_tick: f32) -> [f32; 3] {
 
 /// Item pipes and extraction pipes: every stack in transit, drawn at its place on its ride.
 pub(crate) fn render_item_pipe(render: &mut BlockEntityRender<'_>) {
+    // The player's display toggle, read live: off draws nothing here and
+    // changes nothing about the ride itself.
+    if !crate::settings::show_transit_items() {
+        return;
+    }
     let state = PipeState::load(render.data);
     if state.transit.is_empty() {
         return;
@@ -108,6 +113,10 @@ fn draw_fluid(canvas: &mut dyn BlockEntityCanvas, block: &str, at: [f32; 3]) {
 /// Fluid pipes and fluid extraction pipes: the held fluid, drawn in the centre and along
 /// every arm the block state connects (the state's own face properties say which).
 pub(crate) fn render_fluid_pipe(render: &mut BlockEntityRender<'_>) {
+    // The player's display toggle, read live, as with the items above.
+    if !crate::settings::show_transit_fluids() {
+        return;
+    }
     let Some(fluid) = tank_fluid(render.data) else { return };
     let block = fluid_block(&fluid.fluid);
     let canvas = &mut *render.canvas;

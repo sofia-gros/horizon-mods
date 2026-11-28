@@ -4,5 +4,7 @@
   "block.pipes.extraction_pipe": "\u62bd\u51fa\u30d1\u30a4\u30d7",
   "block.pipes.filter_pipe": "\u30d5\u30a3\u30eb\u30bf\u30fc\u30d1\u30a4\u30d7",
   "block.pipes.fluid_pipe": "\u6db2\u4f53\u30d1\u30a4\u30d7",
-  "block.pipes.fluid_extraction_pipe": "\u6db2\u4f53\u62bd\u51fa\u30d1\u30a4\u30d7"
+  "block.pipes.fluid_extraction_pipe": "\u6db2\u4f53\u62bd\u51fa\u30d1\u30a4\u30d7",
+  "pipes.setting.show_transit_items": "\u8f38\u9001\u4e2d\u306e\u30a2\u30a4\u30c6\u30e0\u3092\u8868\u793a",
+  "pipes.setting.show_transit_fluids": "\u30d1\u30a4\u30d7\u5185\u306e\u6db2\u4f53\u3092\u8868\u793a"
 }

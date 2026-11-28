@@ -22,6 +22,7 @@ mod filter_pipe;
 mod fluid_pipe;
 mod item_pipe;
 mod render;
+mod settings;
 
 use mod_api::RegistrationContext;
 
@@ -36,15 +37,27 @@ pub struct Mod;
 impl mod_api::Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, cx: &RegistrationContext) {
         // The registrations go into PlutoLib's own registries, not the game's
-        // registrar; PlutoLib consumes them from its side of the bridge. The two
-        // parameters are the hook's contract and are intentionally unused here.
-        let _ = registrar;
+        // registrar; PlutoLib consumes them from its side of the bridge. The
+        // settings are the one exception: they are owner-bound (the game
+        // delivers them, and their change notices, to the mod that registered
+        // them), so after declaring them into the pure registry this hook
+        // hands them to the game under Pipes' own name through PlutoLib's
+        // bridge entry.
         let _ = cx;
+        settings::register();
+        pluto_lib::register_declared(registrar, "pipes");
         creative::register();
         item_pipe::register();
         fluid_pipe::register();
         filter_pipe::register();
         connections::register();
         render::register();
+    }
+
+    fn setting_changed(&self, host: &dyn mod_api::Host, event: &mut mod_api::SettingChangedEvent<'_>) {
+        // Delivered to Pipes because the settings are Pipes'; PlutoLib's
+        // bridge keeps the shared mirror (and the CHANGED event) current
+        // from the notice.
+        pluto_lib::setting_changed(host, event);
     }
 }
