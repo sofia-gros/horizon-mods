@@ -52,6 +52,14 @@ impl DispenseRegistry {
     }
 }
 
+/// The items a behaviour is registered for, in sorted order: the bridge
+/// attaches its item part to each, so the game's dispense hook is asked
+/// for exactly the claimed items. Bridge-internal, the same drain shape
+/// as the item bar's.
+pub(crate) fn dispense_items() -> Vec<String> {
+    BEHAVIORS.read().map(|behaviors| behaviors.keys().cloned().collect()).unwrap_or_default()
+}
+
 /// The shot a [`DispenseBehavior::Shoot`] makes: where the projectile spawns and the motion it starts with.
 ///
 /// The spawn point is the dispenser's dispense position (the original's `DispenserBlock.getDispensePosition`:
@@ -97,6 +105,13 @@ mod tests {
         for axis in 0..3 {
             assert!((actual[axis] - expected[axis]).abs() < 1e-9, "axis {axis}: {} != {}", actual[axis], expected[axis]);
         }
+    }
+
+    #[test]
+    fn the_drain_lists_exactly_the_claimed_items() {
+        DispenseRegistry::register(id("example:drained"), DispenseBehavior::Shoot { entity: id("example:drained"), power: 1.1, inaccuracy: 6.0 });
+        assert!(dispense_items().iter().any(|item| item == "example:drained"), "the drain lists a claimed item");
+        assert!(!dispense_items().iter().any(|item| item == "example:unclaimed"), "the drain skips unclaimed items");
     }
 
     #[test]
