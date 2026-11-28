@@ -804,10 +804,28 @@ name = "pluto_item_adapter_b2"
 source = "src/adapter.rs"
 [[native.module]]
 id = "movement-apply"
-file = "crates/sunrise-world/src/lib.rs"
+file = "crates/sunrise-world/src/movement_properties.rs"
 name = "pluto_movement"
 source = "src/movement-apply.rs"
 visibility = "pub"
+
+# The factors are applied when the loaded table is bound for use.
+# `MovementProperties::bind` is not a declared internal at this pin, so
+# the seam rides its sole runtime caller,
+# `MotionResources::load_with_conditions`: the bound table lands in the
+# returned struct's `blocks` field, and the registry the table was bound
+# against is the call's `assets.registry` — the same registry the `bind`
+# receiver held (the table file is opened with it). A failed load keeps
+# the host's error untouched.
+[[native.mixin]]
+id = "movement-table"
+target = "sunrise_client_lib::motion::MotionResources::load_with_conditions"
+kind = "RETURN"
+helper = "src/movement-table.rs"
+bindings = [
+  { name = "value", ty = "Result<MotionResources>", value = "$value" },
+  { name = "assets", ty = "&Assets", value = "assets" },
+]
 
 # ==== merged from mixins/pluto_native_creative/sunrise-mod.toml ====
 [[native.module]]

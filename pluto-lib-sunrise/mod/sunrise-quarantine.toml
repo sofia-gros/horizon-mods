@@ -575,21 +575,6 @@ bindings = [
   { name = "source", ty = "&Option<ItemStack>", value = "s" },
 ]
 
-# The factors are applied when the loaded table is bound for use: from_table refuses every post-processing
-# seam (its body uses `?` and a closure), while bind is the funnel every load flows through before any
-# movement value is read, and the only other reader of the unbound table reads its fall-distance
-# reduction, which the factors never change. The bound states carry the same factors the patched
-# definitions would have baked in, and a failed bind keeps the host's error untouched.
-[[native.mixin]]
-id = "movement-table"
-target = "sunrise_world::movement_properties::MovementProperties<'_>::bind"
-kind = "RETURN"
-helper = "src/movement-table.rs"
-bindings = [
-  { name = "value", ty = "io::Result<BoundMovementProperties>", value = "$value" },
-  { name = "properties", ty = "&MovementProperties<'_>", value = "&*self" },
-]
-
 [[native.module]]
 id = "wire-read"
 file = "crates/sunrise-items/src/item_data.rs"
