@@ -216,7 +216,10 @@ fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direct
 /// One tick of an item pipe: extraction (extraction pipes), taking arrived stacks out of the
 /// inbox slots, and moving every stack in transit toward its exit. A stack whose exit refuses
 /// it is re-routed to another exit, bounced back the way it came when that is the only way, or
-/// held for a retry — it is never dropped or voided.
+/// held for a retry — it is never dropped or voided. A stack that arrives where no exit exists
+/// at all is not taken into transit: it stays in its inbox slot, visible and recoverable, until
+/// an exit does exist — sending it back the way it came would only bounce it between the same
+/// two pipes forever once the run beyond them is cut.
 pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mut dyn ItemWorld, kind: Kind, facing: Direction) {
     if kind == Kind::Extraction {
         extract_step(state, world, facing);
@@ -227,7 +230,10 @@ pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mu
         }
         let Some(held) = items.get_mut(face_index(face)) else { continue };
         let Some(stack) = held.take() else { continue };
-        let to = choose_exit(state, world, face, None).unwrap_or(face);
+        let Some(to) = choose_exit(state, world, face, None) else {
+            *held = Some(stack);
+            continue;
+        };
         state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0 });
     }
     let mut index = 0;
