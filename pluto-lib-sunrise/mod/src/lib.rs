@@ -168,6 +168,10 @@ impl mod_api::Hooks for Mod {
         hooks::entity_tick_post(host, event)
     }
 
+    fn player_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+        hooks::player_tick_post(host, event)
+    }
+
     fn entity_interact_specific(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::EntityInteractSpecificEvent<'_>) -> mod_api::Flow {
         hooks::entity_interact_specific(host, event)
     }

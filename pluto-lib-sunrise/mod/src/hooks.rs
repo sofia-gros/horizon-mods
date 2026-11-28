@@ -2413,6 +2413,326 @@ pub(crate) fn entity_tick_post(host: mod_api::HostSide, event: &mut mod_api::Ent
     scoped_entities(host, event.dimension, || entity_events_v1::entity_tick_after(&info));
 }
 
+/// One property of a canonical block state string
+/// (`minecraft:oak_stairs[facing=east,...]`), split the way the part canvas
+/// splits it (parts::parse_state_text), for the one property asked for.
+fn state_text_property(text: &str, name: &str) -> Option<String> {
+    let (_, rest) = text.split_once('[')?;
+    rest.trim_end_matches(']')
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// The state text the host reports for the block at `pos` in `level`.
+fn state_text_at(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> Option<String> {
+    level.block_state(host, pos).and_then(|state| host.block_state_string(state))
+}
+
+/// The id of the block at `pos` in `level`; a block the registry cannot name
+/// reads as the empty string, which no water or tag check matches.
+fn block_id_at(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> String {
+    level
+        .block(host, pos)
+        .and_then(|key| mod_api::__private::block_key_id(key))
+        .map(|name| name.to_string())
+        .unwrap_or_default()
+}
+
+/// Whether the block at `pos` holds water, as the tick reports read it: the
+/// pure `holds_water` over the block's id and its `waterlogged` property.
+fn holds_water_at(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> bool {
+    let waterlogged = state_text_at(host, level, pos)
+        .and_then(|text| state_text_property(&text, "waterlogged"));
+    entity_events_v1::holds_water(&block_id_at(host, level, pos), waterlogged.as_deref() == Some("true"))
+}
+
+/// Whether the named block is in the named block tag, through the host's tag
+/// registry (the HostWorld::block_in_tag pattern).
+fn block_name_in_tag(host: &dyn mod_api::Host, block: &str, tag: &str) -> bool {
+    let Some(block) = mod_api::__private::block_key(block) else { return false };
+    let Some(tag_id) = mod_api::Identifier::parse_namespaced(tag) else { return false };
+    let Some(tag) = mod_api::__private::tag_key(&tag_id) else { return false };
+    host.tags().block_in_tag(block, tag.typed::<mod_api::BlockKey>()).unwrap_or(false)
+}
+
+/// Whether a player standing at `feet` is on a climbable block: the canonical
+/// `entity_on_climbable` with kind `minecraft:player` and climbing=false —
+/// the block at their feet is in `#minecraft:climbable`, or an open trapdoor
+/// over a ladder facing the same way; a gliding player passing a block it can
+/// glide through never counts. (The spectator exclusion is the caller's: the
+/// pure report says a spectator never counts.)
+fn player_on_climbable(host: &dyn mod_api::Host, level: mod_api::LevelRef, feet: [i32; 3], gliding: bool) -> bool {
+    let block = block_id_at(host, level, feet);
+    if gliding && block_name_in_tag(host, &block, "minecraft:can_glide_through") {
+        return false;
+    }
+    if block_name_in_tag(host, &block, "minecraft:climbable") {
+        return true;
+    }
+    let below = [feet[0], feet[1] - 1, feet[2]];
+    let feet_text = state_text_at(host, level, feet);
+    let below_text = state_text_at(host, level, below);
+    let property = |text: &Option<String>, name: &str| text.as_ref().and_then(|text| state_text_property(text, name));
+    block.rsplit(':').next().is_some_and(|name| name.ends_with("trapdoor"))
+        && property(&feet_text, "open").as_deref() == Some("true")
+        && block_id_at(host, level, below) == "minecraft:ladder"
+        && property(&feet_text, "facing") == property(&below_text, "facing")
+}
+
+/// The block light and sky light at `pos`, each clamped to the 0..=15 the
+/// pure reports carry; a level that does not answer reads 0.
+fn light_at(host: &dyn mod_api::Host, level: mod_api::LevelRef, pos: [i32; 3]) -> (u8, u8) {
+    let block = level.brightness(host, mod_api::LightLayer::Block, pos).unwrap_or(0).clamp(0, 15) as u8;
+    let sky = level.brightness(host, mod_api::LightLayer::Sky, pos).unwrap_or(0).clamp(0, 15) as u8;
+    (block, sky)
+}
+
+/// The look direction for a (yaw, pitch) pair in degrees: the canonical
+/// formula, a unit vector where a shot from the player would go.
+fn look_of(rotation: Option<[f32; 2]>) -> [f64; 3] {
+    let [yaw, pitch] = rotation.unwrap_or([0.0, 0.0]);
+    let yaw = f64::from(yaw).to_radians();
+    let pitch = f64::from(pitch).to_radians();
+    [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()]
+}
+
+/// The state of a ticking player, for the damage events of a hit on them:
+/// the canonical `player_entity_state` recipe (its surroundings included)
+/// over the reads the pin lends. `slots` is the tick's own equipment read —
+/// (name, stack) for the six slots in mainhand, offhand, head, chest, legs,
+/// feet order, None where the slot is empty. A read the game does not answer
+/// stays at its `EntityState::default()` value, the `causing_state`
+/// precedent for partial states.
+fn ticking_player_state(
+    host: &dyn mod_api::Host,
+    entity: mod_api::EntityRef,
+    living: Option<mod_api::LivingRef>,
+    level: Option<mod_api::LevelRef>,
+    position: [f64; 3],
+    effects: &[(String, i32, i32)],
+    slots: &[(&str, Option<player_api::StackData>)],
+) -> entity_events_v1::EntityState {
+    let worn_count = ["feet", "legs", "chest", "head"]
+        .iter()
+        .filter(|name| slots.iter().any(|(slot, stack)| slot == *name && stack.is_some()))
+        .count();
+    let mut state = entity_events_v1::EntityState {
+        kind: "minecraft:player".to_owned(),
+        sprinting: entity.is_sprinting(host).unwrap_or(false),
+        on_ground: entity.on_ground(host).unwrap_or(false),
+        effects: effects.iter().map(|(id, _, _)| id.clone()).collect(),
+        effect_levels: effects.iter().map(|(id, amplifier, _)| (id.clone(), *amplifier)).collect(),
+        health: living.and_then(|living| living.health(host)),
+        max_health: living
+            .and_then(|living| living.attribute_value(host, "minecraft:max_health"))
+            .map(|value| value as f32),
+        armor_coverage: Some(entity_events_v1::armor_coverage(worn_count)),
+        crouching: entity.is_shift_key_down(host).unwrap_or(false),
+        ..Default::default()
+    };
+    // The equipment slots that hold something, the hands and the armor alike.
+    state.equipment = Some(
+        slots
+            .iter()
+            .filter(|(_, stack)| stack.is_some())
+            .map(|(name, _)| name.to_string())
+            .collect(),
+    );
+    // The enchantments on everything held or worn, as presence only.
+    let mut enchantments: Vec<String> = Vec::new();
+    for (_, stack) in slots {
+        if let Some(stack) = stack {
+            for id in stack.enchantments.keys() {
+                if !enchantments.contains(id) {
+                    enchantments.push(id.clone());
+                }
+            }
+        }
+    }
+    state.enchantments = enchantments;
+    // The surroundings, as the canonical read_surroundings takes them, with
+    // the pin's reads: the sky darken is the game's own `Level.getSkyDarken`
+    // (the field's documented source), where the canonical line computed it
+    // from weather levels the pin does not expose.
+    let block = [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32];
+    if let Some(level) = level {
+        let biome = level.biome_at(host, block);
+        let (block_light, sky_light) = light_at(host, level, block);
+        state.block_light = Some(block_light);
+        state.sky_light = Some(sky_light);
+        state.sky_darken = level.get_sky_darken(host).map(|value| value.clamp(0, 11) as u8).unwrap_or(0);
+        let raining = level.is_raining_at(host, block).unwrap_or(false) || level.is_raining(host).unwrap_or(false);
+        state.rain_exposed = entity_events_v1::rain_exposed(raining, sky_light, biome.as_deref(), block[1]);
+        state.thundering = level.is_thundering(host).unwrap_or(false);
+        state.biome_temperature = biome
+            .as_deref()
+            .and_then(entity_events_v1::biome_climate)
+            .map(|(base, _)| entity_events_v1::temperature_at(base, block[1]));
+        state.biome = biome;
+        let eye_block = [block[0], (position[1] + 1.62).floor() as i32, block[2]];
+        state.eyes_in_water = holds_water_at(host, level, eye_block);
+        state.in_water = holds_water_at(host, level, block);
+    }
+    // The height of the feet, not of the block they stand in.
+    state.y = Some(position[1]);
+    state
+}
+
+/// A server player's completed tick (the `player_tick_post` hook): the pure
+/// `player_tick` dispatch's firing point. Post is the completed tick — reads
+/// see the tick's results, and the event's queued outputs land at its end —
+/// so the dispatch fires here and `player_tick_pre` stays at the trait
+/// default (the pure contract has no Pre-shaped counterpart). Server side
+/// only: the pure event is documented server-only.
+///
+/// Mirrors the canonical sink: the memory records run on every post, wanted
+/// or not; the effects are read before the gate; the dispatch runs inside
+/// the player/world/book/entity scopes; its synchronous outputs — effect
+/// removals and attribute additions — are applied here. The queued-
+/// consequences family (`take_tick_actions` and the counter/wearer/
+/// attacker/self-effect queues) is NOT drained: applying it is upstream
+/// issue #5942's ask, and the bridge's only application path would silently
+/// drop every non-AddEffect action queued. It stays exactly as it is today.
+pub(crate) fn player_tick_post(host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
+    let mod_api::HostSide::Server(host) = host else { return };
+    let player = event.player;
+    let uuid = player.uuid();
+    let entity = player.entity();
+    let entity_id = entity.id() as i32;
+    let level = entity.level(host);
+    let dimension = level.map(|level| level.dimension_id().to_owned()).unwrap_or_default();
+    let position = entity.position(host).unwrap_or([0.0; 3]);
+    let living = host.living(entity);
+
+    // Every slot the player wears or holds, read once: the tick reports the
+    // pieces carrying custom data; the memories below keep the rest. The
+    // main hand is read plainly, not from the custom-data-filtered hands:
+    // the attack ticker resets when the held item changes to a different
+    // one, even when neither item carries custom data.
+    let mut slots: Vec<(&str, Option<player_api::StackData>)> = Vec::new();
+    if let Some(living) = living {
+        for (name, slot) in [
+            ("mainhand", mod_api::EquipmentSlot::MainHand),
+            ("offhand", mod_api::EquipmentSlot::OffHand),
+            ("head", mod_api::EquipmentSlot::Head),
+            ("chest", mod_api::EquipmentSlot::Chest),
+            ("legs", mod_api::EquipmentSlot::Legs),
+            ("feet", mod_api::EquipmentSlot::Feet),
+        ] {
+            let stack = living
+                .with_equipment(host, slot, |view| view.project())
+                .flatten()
+                .map(|stack| read_stack(&stack));
+            slots.push((name, stack));
+        }
+    }
+    let carried = |name: &str| {
+        slots
+            .iter()
+            .find(|(slot, _)| *slot == name)
+            .and_then(|(_, stack)| stack.clone())
+            .filter(|data| !data.custom_data.is_empty())
+    };
+    let armor: Vec<(String, player_api::StackData)> = ["feet", "legs", "chest", "head"]
+        .iter()
+        .filter_map(|name| carried(name).map(|data| (name.to_string(), data)))
+        .collect();
+    let hands: Vec<(String, player_api::StackData)> = ["mainhand", "offhand"]
+        .iter()
+        .filter_map(|name| carried(name).map(|data| (name.to_string(), data)))
+        .collect();
+    let main_hand = slots
+        .iter()
+        .find(|(slot, _)| *slot == "mainhand")
+        .and_then(|(_, stack)| stack.as_ref().map(|data| data.item.clone()))
+        .unwrap_or_default();
+
+    // The effects are read before the gate: the tick is heard while the
+    // player carries a mob effect, even with no gear, so an effect's
+    // per-tick behaviour runs.
+    let effects = entity_effects(host, entity);
+
+    // The memory records, on every post: the wearer state a hit on this
+    // player reads, the armor the damage hooks find, the attack ticker,
+    // the offhand, and the aim a keybind shot fires with — kept whether or
+    // not the tick is wanted, so a helmet's fireball has something to aim
+    // with even when no worn piece carries custom data.
+    let wearer_state = (!armor.is_empty()).then(|| ticking_player_state(host, entity, living, level, position, &effects, &slots));
+    entity_events_v1::remember_wearer_state(entity_id, wearer_state);
+    entity_events_v1::remember_armor(uuid, entity_id, armor.clone());
+    entity_events_v1::note_attack_tick(uuid, &main_hand);
+    entity_events_v1::remember_offhand(uuid, entity_id, hands.iter().find(|(name, _)| name == "offhand").map(|(_, stack)| stack.clone()));
+    let look = look_of(entity.rotation(host));
+    let creative = player.is_creative(host).unwrap_or(false);
+    entity_events_v1::remember_aim(uuid, entity_id, entity_events_v1::PlayerAim { dimension: dimension.clone(), position, look, creative });
+
+    if !entity_events_v1::tick_wanted(uuid, !(armor.is_empty() && hands.is_empty()) || !effects.is_empty()) {
+        return;
+    }
+    // The light where the player stands, sampled half a block up, the point
+    // the original's walk modules read. The sky darken is the game's own
+    // `Level.getSkyDarken` read (see ticking_player_state).
+    let light_pos = [position[0].floor() as i32, (position[1] + 0.5).floor() as i32, position[2].floor() as i32];
+    let feet = [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32];
+    let gliding = entity.pose(host) == Some("FALL_FLYING");
+    let spectator = player.is_spectator(host).unwrap_or(false);
+    let (block_light, sky_light, sky_darken, in_water, on_climbable) = match level {
+        Some(level) => {
+            let (block_light, sky_light) = light_at(host, level, light_pos);
+            (
+                block_light,
+                sky_light,
+                level.get_sky_darken(host).map(|value| value.clamp(0, 11) as u8).unwrap_or(0),
+                holds_water_at(host, level, feet),
+                !spectator && player_on_climbable(host, level, feet, gliding),
+            )
+        }
+        None => (0, 0, 0, false, false),
+    };
+    let tick = entity_events_v1::PlayerTick {
+        player: uuid,
+        entity: entity_id,
+        dimension: dimension.clone(),
+        position,
+        look,
+        creative,
+        on_ground: entity.on_ground(host).unwrap_or(false),
+        sneaking: entity.is_shift_key_down(host).unwrap_or(false),
+        gliding,
+        spectator,
+        in_water,
+        on_climbable,
+        armor,
+        hands,
+        block_light,
+        sky_light,
+        sky_darken,
+        effects,
+        remove_effects: std::cell::RefCell::new(Vec::new()),
+        attribute_additions: std::cell::RefCell::new(Vec::new()),
+        actions: std::cell::RefCell::new(Vec::new()),
+    };
+    let removed = scoped_entities(host, &dimension, || entity_events_v1::player_tick(&tick));
+    let Some(living) = living else { return };
+    for id in removed {
+        if let Some(key) = mod_api::__private::effect_key(&id) {
+            let _ = living.remove_effect(host, key);
+        }
+    }
+    // The amounts the callbacks add to the player's attributes move the
+    // base value by the change since the last tick; the removal half is
+    // already wired in player_logged_out, so this completes the pair.
+    let wanted = tick.attribute_additions.take();
+    for (attribute, change, total) in entity_events_v1::attribute_changes(uuid, &wanted) {
+        let Some(base) = living.attribute_base(host, &attribute) else { continue };
+        if living.set_attribute_base(host, &attribute, base + change) {
+            entity_events_v1::attribute_applied(uuid, &attribute, total);
+        }
+    }
+}
+
 pub(crate) fn entity_interact_specific(
     host: &mut dyn mod_api::ServerHost,
     event: &mut mod_api::EntityInteractSpecificEvent<'_>,
