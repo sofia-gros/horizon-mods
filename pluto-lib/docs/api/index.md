@@ -81,6 +81,7 @@ Each page starts with a **Basic Example** and then walks through the feature one
 | [potions](potions.md) | the effects a potion carries (effect, duration, amplifier, instantaneous), read from the game's own potion registry; potion contents as a stack carries them (the potion's effects followed by its custom effects) |
 | [attachments](attachments.md) | typed player/entity data; explicit sync policy and native entity forwarding (source-wired; entity save/LAN unverified) |
 | [config](config.md) | config files |
+| [settings](settings.md) | declared settings the game draws on a mod's page |
 | [commands](commands.md) | commands |
 
 ## What a call does when the host cannot

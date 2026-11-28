@@ -13,6 +13,7 @@ mod parts;
 pub mod pure;
 
 pub use parts::register_parts;
+pub use hooks::{register_declared, setting_changed};
 
 pub use crate::exports::*;
 
@@ -285,6 +286,14 @@ impl mod_api::Hooks for Mod {
     fn client_player_logging_in(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ClientPlayerLoggingInEvent) {
         let _ = event;
         hooks::client_player_logging_in(host);
+    }
+
+    fn client_tick_post(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ClientTickPostEvent) {
+        hooks::client_tick_post(host, event);
+    }
+
+    fn setting_changed(&self, host: &dyn mod_api::Host, event: &mut mod_api::SettingChangedEvent<'_>) {
+        hooks::setting_changed(host, event);
     }
 
     fn client_setup(&self, context: &mut dyn mod_api::ClientSetupContext, event: &mut mod_api::ClientSetupEvent) {

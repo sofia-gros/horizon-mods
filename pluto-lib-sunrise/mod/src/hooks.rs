@@ -38,6 +38,7 @@ use crate::pure::{projectile_events_v1, projectile_events_v1::ProjectileImpact};
 use crate::pure::block_api_v1;
 use crate::pure::command_api_v2;
 use crate::pure::config_api::{self, ConfigKind, ModConfig};
+use crate::pure::settings_api::{self};
 use crate::pure::{events_interaction_v0, hanging_api_v1, hanging_api_v1::HangingRegistry, hud_api_v1, item_api_v1, lifecycle_events_v1, living_entity_drops, loot_api_v2, mob_split_api, networking_api_v1, resource_loader_v0};
 
 fn resolve_dynamic_screen_slots(
@@ -1643,11 +1644,197 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     // this package's dependency with `order = "before"`, so their hooks
     // run before this one in registration dispatch.
     crate::parts::register_parts(registrar);
+    // PlutoLib's own declared settings, config screen and config files.
+    // Unlike the Parts above — generic dispatchers this package owns — a
+    // setting, screen or config is registered under the mod whose registrar
+    // is lent, so this call drains only "pluto_lib"; a consumer drains its
+    // own the same way from its own register hook (see register_declared).
+    register_declared(registrar, "pluto_lib");
 }
 
 /// The issued key for the JSON attachment of the given sync class, once registered.
 pub(crate) fn json_key(sync: bool) -> Option<&'static AttachmentKey<String>> {
     JSON_KEYS.get().map(|(plain, synced)| if sync { synced } else { plain })
+}
+
+// ---- Declared settings, config screens and config files (pure: settings_api, config_api) ----
+//
+// A consumer fills the pure registries from its own register hook like any
+// other PlutoLib registry, then calls `pluto_lib::register_declared(registrar,
+// "<its mod id>")` with the registrar the game lent THAT hook, and forwards
+// the `setting_changed` hook to `pluto_lib::setting_changed`. The registrar
+// step cannot ride this package's own register hook: the game binds every
+// setting, screen and config to the mod whose registrar registered it (the
+// owner in the returned `SettingKey`, the page the Mods screen draws, the
+// `<mod id>-<kind>.toml` file name), so registering a consumer's settings
+// from here would put them on PlutoLib's page under PlutoLib's name.
+
+/// The host keys issued for the settings registered through [`register_declared`],
+/// by (mod id, key): the bridge's half of each pure `Setting` handle.
+static SETTING_KEYS: std::sync::Mutex<Vec<(String, String, mod_api::SettingKey)>> = std::sync::Mutex::new(Vec::new());
+
+/// Writes the bridge published to the game itself, waiting for the game's own
+/// change notice to come back: the notice for one of these updates the pure
+/// mirror silently instead of firing `SettingsEvents::CHANGED` a second time
+/// (the pure `Settings::set` already fired it when the mod wrote).
+static PUBLISHED: std::sync::Mutex<Vec<(String, String, mod_api::SettingValue)>> = std::sync::Mutex::new(Vec::new());
+
+fn host_setting_value(value: settings_api::SettingValue) -> mod_api::SettingValue {
+    match value {
+        settings_api::SettingValue::Toggle(on) => mod_api::SettingValue::Toggle(on),
+        settings_api::SettingValue::Choice(index) => mod_api::SettingValue::Choice(index),
+        settings_api::SettingValue::Range(v) => mod_api::SettingValue::Range(v),
+        settings_api::SettingValue::Color(rgb) => mod_api::SettingValue::Color(rgb),
+    }
+}
+
+fn pure_setting_value(mod_id: &str, key: &str, value: mod_api::SettingValue) -> settings_api::SettingValue {
+    match value {
+        mod_api::SettingValue::Toggle(on) => settings_api::SettingValue::Toggle(on),
+        mod_api::SettingValue::Choice(index) => settings_api::SettingValue::Choice(index),
+        mod_api::SettingValue::Range(v) => settings_api::SettingValue::Range(v),
+        mod_api::SettingValue::Color(rgb) => settings_api::SettingValue::Color(rgb),
+        // The host's value enum is non-exhaustive; a kind this version does
+        // not know reads as the setting's declared default.
+        _ => settings_api::default_value_of(mod_id, key).unwrap_or(settings_api::SettingValue::Toggle(false)),
+    }
+}
+
+fn host_setting_spec(spec: &settings_api::SettingSpec) -> mod_api::SettingSpec {
+    let host = match &spec.kind {
+        settings_api::SettingKind::Toggle { default } => mod_api::SettingSpec::toggle(spec.key.clone(), spec.label.clone(), *default),
+        settings_api::SettingKind::Choice { options, default } => mod_api::SettingSpec::choice(spec.key.clone(), spec.label.clone(), options.clone(), *default),
+        settings_api::SettingKind::Range { min, max, step, default } => mod_api::SettingSpec::range(spec.key.clone(), spec.label.clone(), *min, *max, *step, *default),
+        settings_api::SettingKind::Color { default } => mod_api::SettingSpec::color(spec.key.clone(), spec.label.clone(), *default),
+    };
+    match &spec.tooltip {
+        Some(tooltip) => host.tooltip(tooltip.clone()),
+        None => host,
+    }
+}
+
+fn setting_key(mod_id: &str, key: &str) -> Option<mod_api::SettingKey> {
+    SETTING_KEYS.lock().ok()?.iter().find(|(owner, name, _)| owner == mod_id && name == key).map(|(_, _, key)| *key)
+}
+
+/// Registers one mod's declared settings, config screen and config files with
+/// the game, through that mod's own registrar. A consumer calls this from its
+/// register hook, after filling the pure registries; PlutoLib's own register
+/// hook calls it for `"pluto_lib"`. A spec the game refuses (its `check`
+/// failed, or the key is registered already) is skipped: the setting then
+/// reads as its default and never appears on the mod's page.
+pub fn register_declared(registrar: &mut dyn Registrar, mod_id: &str) {
+    for spec in settings_api::registered_for(mod_id) {
+        if let Ok(key) = registrar.register_setting(host_setting_spec(&spec)) {
+            if let Ok(mut keys) = SETTING_KEYS.lock() {
+                keys.push((spec.mod_id.clone(), spec.key.clone(), key));
+            }
+        }
+    }
+    if let Some(factory) = settings_api::registered_screen_for(mod_id) {
+        let owner = mod_id.to_owned();
+        let host_factory: std::sync::Arc<dyn mod_api::ConfigScreenFactory> = std::sync::Arc::new(move |_host: &dyn mod_api::ClientHost| {
+            factory(&settings_api::ConfigScreenContext { mod_id: owner.clone() })
+        });
+        let _ = registrar.register_config_screen(host_factory);
+    }
+    for spec in config_api::registered().into_iter().filter(|spec| spec.mod_id == mod_id) {
+        let file = spec.file.clone().unwrap_or_else(|| default_config_file(&spec));
+        let host_spec = mod_api::ConfigSpec::new(host_config_kind(spec.kind), spec.default_text.clone()).file(std::path::PathBuf::from(&file));
+        let (owner, kind) = (spec.mod_id.clone(), spec.kind);
+        let listener: std::sync::Arc<mod_api::ConfigListener> = std::sync::Arc::new(move |event, snapshot| {
+            fire_config_event(&owner, kind, &file, event, snapshot);
+            Ok(())
+        });
+        let _ = registrar.register_config(host_spec, Some(listener));
+    }
+}
+
+/// The file a config lands in when the mod did not name one:
+/// `config/<mod_id>-<kind>.toml`, the pure contract's name, set explicitly so
+/// it does not depend on which mod's registrar carried the registration.
+fn default_config_file(spec: &config_api::ConfigSpec) -> String {
+    let suffix = match spec.kind {
+        ConfigKind::Client => "client",
+        ConfigKind::Common => "common",
+        ConfigKind::Server => "server",
+    };
+    format!("{}-{}.toml", spec.mod_id, suffix)
+}
+
+fn host_config_kind(kind: ConfigKind) -> mod_api::ConfigKind {
+    match kind {
+        ConfigKind::Client => mod_api::ConfigKind::Client,
+        ConfigKind::Common => mod_api::ConfigKind::Common,
+        ConfigKind::Server => mod_api::ConfigKind::Server,
+    }
+}
+
+/// One registered config's lifecycle, translated into the pure event of the
+/// same moment. The listener is per registration, so the pure identity comes
+/// from the registration itself, not from the snapshot's owner field.
+fn fire_config_event(mod_id: &str, kind: ConfigKind, file: &str, event: mod_api::ConfigEvent<'_>, snapshot: &mod_api::ConfigSnapshot) {
+    let config = ModConfig { mod_id: mod_id.to_owned(), kind, file: file.to_owned(), text: snapshot.text.clone() };
+    match event {
+        mod_api::ConfigEvent::Loading(_) => config_api::loading(config),
+        mod_api::ConfigEvent::Reloading(_) => config_api::reloading(config),
+        mod_api::ConfigEvent::Unloading(_) => config_api::unloading(config),
+        // The host's lifecycle enum is non-exhaustive; a moment this version
+        // does not know has no pure counterpart and is dropped.
+        _ => {}
+    }
+}
+
+/// The `setting_changed` hook body, and the forwarder a consumer's own
+/// `setting_changed` hook calls (`pluto_lib::setting_changed`): the game
+/// delivers a change only to the setting's owner, so the bridge hears a
+/// consumer's changes through the consumer's hook. The new value lands in
+/// the pure mirror and `SettingsEvents::CHANGED` fires — silently when the
+/// change is the echo of a write this bridge published itself.
+pub fn setting_changed(_host: &dyn mod_api::Host, event: &mut mod_api::SettingChangedEvent<'_>) {
+    let echo = if let Ok(mut published) = PUBLISHED.lock() {
+        match published.iter().position(|(owner, key, value)| owner == event.mod_id && key == event.key && *value == event.value) {
+            Some(index) => {
+                published.remove(index);
+                true
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+    settings_api::host_value(event.mod_id, event.key, pure_setting_value(event.mod_id, event.key, event.value), !echo);
+}
+
+/// Fills the pure mirror with the values this side's store already holds, for
+/// every setting registered through [`register_declared`]. Seeding is silent
+/// and only fills settings nobody has reported yet, so it runs when a
+/// session starts and never overwrites a live value.
+fn seed_settings(read: impl Fn(mod_api::SettingKey) -> Option<mod_api::SettingValue>) {
+    let keys: Vec<(String, String, mod_api::SettingKey)> = SETTING_KEYS.lock().map(|keys| keys.clone()).unwrap_or_default();
+    for (mod_id, key, host_key) in keys {
+        if let Some(value) = read(host_key) {
+            settings_api::host_value(&mod_id, &key, pure_setting_value(&mod_id, &key, value), false);
+        }
+    }
+}
+
+/// Publishes the writes mods queued through `Settings::set` to this side's
+/// store. Each published write is remembered so its change notice, when the
+/// game delivers it to the owner, reads as an echo (see [`setting_changed`]).
+fn publish_pending(mut write: impl FnMut(mod_api::SettingKey, mod_api::SettingValue) -> bool) {
+    for change in settings_api::take_pending_writes() {
+        let Some(key) = setting_key(&change.mod_id, &change.key) else { continue };
+        let value = host_setting_value(change.value);
+        if let Ok(mut published) = PUBLISHED.lock() {
+            published.push((change.mod_id.clone(), change.key.clone(), value));
+        }
+        if !write(key, value) {
+            if let Ok(mut published) = PUBLISHED.lock() {
+                published.retain(|(owner, name, _)| !(owner == &change.mod_id && name == &change.key));
+            }
+        }
+    }
 }
 
 // ---- Hook bodies (called from the `#[sunrise_mod]` impl in lib.rs) ----
@@ -2739,6 +2926,11 @@ pub(crate) fn client_player_logging_in(host: &mut dyn mod_api::ClientHost) {
     // its first payload from inside it (the other client host adapters are
     // still L6's).
     client_scoped(host, || networking_api_v1::client_joined());
+    // A session starts: fill the settings mirror with the values the
+    // client's store persisted, and publish any writes mods queued before
+    // a host was lent.
+    seed_settings(|key| host.setting(key).ok());
+    publish_pending(|key, value| host.set_setting(key, value).is_ok());
 }
 
 /// A play packet from the server reached the client: a custom payload goes to
@@ -2750,6 +2942,12 @@ pub(crate) fn client_packet(host: &mut dyn mod_api::ClientHost, event: &mut mod_
     let channel = payload.channel;
     let data = payload.data;
     client_scoped(host, || networking_api_v1::from_server(channel, data));
+}
+
+pub(crate) fn client_tick_post(host: &mut dyn mod_api::ClientHost, _event: &mut mod_api::ClientTickPostEvent) {
+    // Publishes the writes mods queued through `Settings::set` on the
+    // client side; the queue is empty on almost every tick.
+    publish_pending(|key, value| host.set_setting(key, value).is_ok());
 }
 
 pub(crate) fn client_setup() {
@@ -2906,6 +3104,9 @@ pub(crate) fn screen_closing(event: &mut mod_api::ScreenClosingEvent<'_>) {
 pub(crate) fn player_logged_in(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerLoggedInEvent<'_>) {
     let (uuid, name) = (event.player, event.name.to_string());
     remember_player(uuid, &name, true);
+    // A session starts on this side too: fill the settings mirror with the
+    // values the server's store persisted.
+    seed_settings(|key| host.setting(key).ok());
     scoped(host, || networking_api_v1::player_joined(uuid, name));
 }
 
@@ -2945,6 +3146,11 @@ pub(crate) fn server_stopping(event: &mut mod_api::ServerStoppingEvent) {
 }
 
 pub(crate) fn server_tick(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
+    if matches!(event.phase, mod_api::ServerTickPhase::ServerTickStart { .. }) {
+        // Publishes the writes mods queued through `Settings::set` on the
+        // server side; the queue is empty on almost every tick.
+        publish_pending(|key, value| host.set_setting(key, value).is_ok());
+    }
     scoped(host, || match event.phase {
         mod_api::ServerTickPhase::ServerTickStart { .. } => {
             crate::pure::i18n_api::poll_language();
