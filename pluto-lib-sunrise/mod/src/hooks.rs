@@ -1656,6 +1656,68 @@ pub(crate) fn movement_input_update(event: &mut mod_api::MovementInputUpdateEven
     event.input.key_presses.sneak = input.sneak.get();
 }
 
+pub(crate) fn compute_fov_modifier(host: &dyn mod_api::ClientHost, event: &mut mod_api::ComputeFovModifierEvent) {
+    // The FOV transport: the pure callbacks read the camera player's own
+    // state and equipment, as the canonical bridge read them from its
+    // event's player facts. The abilities read answers only for the local
+    // player on a client, which is the player this hook ordinarily names;
+    // for any other player the facts cannot be stated and the game's
+    // modifier stands.
+    let Some(abilities) = event.player.abilities(host) else { return };
+    let living = host.living(event.player.entity());
+    // The movement speed attribute, as the game reports it; the
+    // attribute's own base value when the read cannot be had.
+    let movement_speed = living.and_then(|living| living.attribute_value(host, "minecraft:movement_speed")).unwrap_or(0.1);
+    // The equipment the callbacks read, hands and armor alike: a slot
+    // that holds no stack, or a stack PlutoLib cannot name, is absent
+    // from the facts. On a client the inventory read answers for the
+    // local player only, as the abilities read does.
+    let mut held: Vec<(FovSlot, ItemSlot)> = Vec::new();
+    event.player.with_inventory(host, |view| {
+        let mut take = |slot: u32, fov_slot: FovSlot| {
+            if let Some(stack) = view.get(slot).and_then(|view| view.project()).and_then(|stack| slot_of(&stack)) {
+                held.push((fov_slot, stack));
+            }
+        };
+        take(36, FovSlot::Feet);
+        take(37, FovSlot::Legs);
+        take(38, FovSlot::Chest);
+        take(39, FovSlot::Head);
+        take(40, FovSlot::OffHand);
+        if let Some(selected) = event.player.selected_slot(host).and_then(|slot| u32::try_from(slot).ok()) {
+            take(selected, FovSlot::MainHand);
+        }
+    });
+    let stacks: Vec<FovStack<'_>> = held.iter().map(|(slot, stack)| FovStack { slot: *slot, stack }).collect();
+    // How many ticks the item in use has been held: the host states the
+    // ticks left of the use, so the count is the used stack's use
+    // duration less that remainder. A use the host cannot describe
+    // reads as no use at all.
+    let using_ticks = living.and_then(|living| {
+        let hand = living.used_item_hand(host)?;
+        let remaining = living.item_use_remaining(host)?;
+        let slot = match hand {
+            mod_api::Hand::Main => event.player.selected_slot(host).and_then(|slot| u32::try_from(slot).ok()),
+            mod_api::Hand::Off => Some(40),
+        }?;
+        let stack = event.player.with_inventory(host, |view| view.get(slot).and_then(|view| view.project()))??;
+        let duration = mod_api::ItemResource::of(&stack).use_duration(host)?;
+        Some(duration.saturating_sub(remaining))
+    });
+    let facts = fov_api_v1::FovFacts {
+        base: event.raw,
+        flying: abilities.flying,
+        walking_speed: abilities.walk_speed,
+        movement_speed,
+        stacks: &stacks,
+        using_ticks,
+        keybind_zoom: fov_api_v1::keybind_zoom(),
+    };
+    if let Some(factor) = fov_api_v1::fov_multiplier(&facts) {
+        event.modifier *= factor;
+    }
+}
+
 pub(crate) fn client_player_logging_in() {
     // The Horizon body ran the pure call under the host scopes; the client
     // host adapters are L6's.

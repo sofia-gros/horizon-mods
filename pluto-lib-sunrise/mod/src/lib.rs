@@ -254,6 +254,10 @@ impl mod_api::Hooks for Mod {
         hooks::movement_input_update(event);
     }
 
+    fn compute_fov_modifier(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ComputeFovModifierEvent) {
+        hooks::compute_fov_modifier(host, event);
+    }
+
     fn client_player_logging_in(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ClientPlayerLoggingInEvent) {
         let _ = host;
         hooks::client_player_logging_in();
