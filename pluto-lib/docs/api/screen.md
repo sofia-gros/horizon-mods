@@ -131,6 +131,23 @@ use pluto_lib::SlotClick;
 fn is_server_click(click: &SlotClick<'_>) -> bool { click.authoritative }
 ```
 
+### `GhostSlot`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
+Callback context for a ghost (filter) slot registration: `pos`, `player`, `authoritative`, `slot` and `button` identify the click; `sample` is the slot's new sample, already set from the click; `carried` is what the player clicked with.
+
+> The helper has already set `sample` before the callback runs: change or clear it to override.
+> `carried` is never consumed, whatever the callback does. Mutable `data` is saved block-entity
+> data, for mirroring the sample where the block's logic, not the menu, owns the filter.
+
+```rust
+use pluto_lib::GhostSlot;
+fn sample_name(ghost: &GhostSlot<'_>) -> String {
+    ghost.sample.as_ref().map(|s| s.item.to_string()).unwrap_or_default()
+}
+```
+
 ### `ScreenHandlerType::on_slot_click`
 
 `on_slot_click(slot, action, handler)` owns one operation on one menu slot. Other slots and operations keep the native path. `SlotAction` is `Pickup`, `QuickMove`, `Swap` or `Throw`; drag, creative clone and pick-all remain native. The callback receives `SlotClick`: `pos`, `player`, `authoritative`, `slot`, `button`, `action`, mutable saved `data`, and a staged `menu`. It does not install a live player/world mutation scope.
@@ -147,6 +164,58 @@ let window = ScreenHandlerType::new(
     let end = click.menu.slot_count();
     if click.menu.move_stack(&mut stack, 1, end, true) {
         click.menu.set_stack(0, Some(stack)); // zero remaining count becomes empty
+    }
+});
+let _ = window;
+```
+
+### `ScreenHandlerType::ghost_slot`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
+Makes one slot of the window a ghost (filter) slot.
+
+`ghost_slot(slot)`
+
+> The slot shows a one-item sample of the item the player last clicked it with and never holds a
+> real stack: clicking with an item on the cursor registers that item and consumes nothing;
+> clicking empty, or right-clicking, clears the sample. Its slot rule is capped at one item, and
+> double-click collection never harvests the sample. Where the game side does not dispatch slot
+> clicks, the slot degrades to a plain sample slot the player fills and empties by hand.
+
+```rust
+use pluto_lib::{Identifier, ScreenHandlerType, ScreenLayout};
+
+let window = ScreenHandlerType::new(
+    Identifier::new("example", "filter_box").unwrap(),
+    ScreenLayout::new(176.0, 166.0).slot(80.0, 35.0),
+).ghost_slot(0);
+let _ = window;
+```
+
+### `ScreenHandlerType::on_ghost_slot`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
+Hears each registration on a ghost slot, after the sample is set.
+
+`on_ghost_slot(slot, handler)`
+
+> The callback receives `GhostSlot`: the new `sample` (already set from the click; change or
+> clear it to override), what the player clicked with as `carried` (never consumed), and the
+> block entity's mutable saved `data`. An explicit `on_slot_click` for the same slot and
+> `Pickup` takes precedence over the ghost default.
+
+```rust
+use pluto_lib::{Identifier, ScreenHandlerType, ScreenLayout};
+
+let window = ScreenHandlerType::new(
+    Identifier::new("example", "filter_box").unwrap(),
+    ScreenLayout::new(176.0, 166.0).slot(80.0, 35.0),
+).on_ghost_slot(0, |ghost| {
+    // Keep only pickaxes as samples: clear anything else.
+    if ghost.sample.as_ref().is_some_and(|s| !s.item.to_string().contains("pickaxe")) {
+        *ghost.sample = None;
     }
 });
 let _ = window;
