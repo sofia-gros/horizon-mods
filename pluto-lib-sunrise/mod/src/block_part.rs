@@ -25,8 +25,9 @@ use mod_api::{
 
 use crate::pure::base::Identifier;
 use crate::pure::block_api_v1::{
-    self, BlockBehaviors, BlockEditor, BlockView, BonemealContext, Direction, PlaceOnContext,
-    Placement, PlacementContext, ShapeUpdateContext, SurviveContext, TickContext,
+    self, BlockBehaviors, BlockEditor, BlockView, BonemealContext, Direction, FallOnContext,
+    PathNodeType, PathNodeTypeContext, PlaceOnContext, Placement, PlacementContext,
+    ShapeUpdateContext, SurviveContext, TickContext,
 };
 use crate::pure::world_api_v1::BlockState;
 use pluto_api::fluid::{self, Cell, Sample};
@@ -485,6 +486,40 @@ fn level_view<'a>(side: &LevelSide<'a>) -> LevelView<'a> {
     }
 }
 
+/// The pure path-node kind as the native `PathType`: the two enums
+/// carry the same 27 categories under the same names.
+fn native_path_type(kind: PathNodeType) -> mod_api::PathType {
+    match kind {
+        PathNodeType::Blocked => mod_api::PathType::Blocked,
+        PathNodeType::Open => mod_api::PathType::Open,
+        PathNodeType::Walkable => mod_api::PathType::Walkable,
+        PathNodeType::WalkableDoor => mod_api::PathType::WalkableDoor,
+        PathNodeType::Trapdoor => mod_api::PathType::Trapdoor,
+        PathNodeType::PowderSnow => mod_api::PathType::PowderSnow,
+        PathNodeType::OnTopOfPowderSnow => mod_api::PathType::OnTopOfPowderSnow,
+        PathNodeType::Fence => mod_api::PathType::Fence,
+        PathNodeType::Lava => mod_api::PathType::Lava,
+        PathNodeType::Water => mod_api::PathType::Water,
+        PathNodeType::WaterBorder => mod_api::PathType::WaterBorder,
+        PathNodeType::Rail => mod_api::PathType::Rail,
+        PathNodeType::UnpassableRail => mod_api::PathType::UnpassableRail,
+        PathNodeType::FireInNeighbor => mod_api::PathType::FireInNeighbor,
+        PathNodeType::Fire => mod_api::PathType::Fire,
+        PathNodeType::DamagingInNeighbor => mod_api::PathType::DamagingInNeighbor,
+        PathNodeType::Damaging => mod_api::PathType::Damaging,
+        PathNodeType::DoorOpen => mod_api::PathType::DoorOpen,
+        PathNodeType::DoorWoodClosed => mod_api::PathType::DoorWoodClosed,
+        PathNodeType::DoorIronClosed => mod_api::PathType::DoorIronClosed,
+        PathNodeType::Breach => mod_api::PathType::Breach,
+        PathNodeType::Leaves => mod_api::PathType::Leaves,
+        PathNodeType::StickyHoney => mod_api::PathType::StickyHoney,
+        PathNodeType::Cocoa => mod_api::PathType::Cocoa,
+        PathNodeType::DamageCautious => mod_api::PathType::DamageCautious,
+        PathNodeType::OnTopOfTrapdoor => mod_api::PathType::OnTopOfTrapdoor,
+        PathNodeType::BigMobsCloseToDanger => mod_api::PathType::BigMobsCloseToDanger,
+    }
+}
+
 #[mod_api::sunrise_part]
 impl BlockPart for PlutoBlockPart {
     fn can_survive(&self, level: LevelSide<'_>, event: &mut mod_api::CanSurviveEvent) -> Option<bool> {
@@ -694,6 +729,61 @@ impl BlockPart for PlutoBlockPart {
                 view.set_velocity(context.velocity);
             }
         });
+    }
+
+    /// The fall-damage rows (`pluto-block-fall-damage` /
+    /// `pluto-mob-fall-damage`): the landed block's `fall_on`
+    /// behaviour edits the fall's damage multiplier. One part method
+    /// serves both woven seams — the hook fires at the same
+    /// `Block.fallOn` point the resident player's landing seam and
+    /// the mob's fall seam both fed — and the entity-side living-fall
+    /// event that pairs with it is wired separately (see `hooks`).
+    fn fall_on(&self, level: &mut dyn LevelRandomHost, event: &mut mod_api::FallOnEvent<'_>) {
+        // The canonical delivery set is players and mobs: dropped
+        // items land here too (zero multiplier, no fall damage) but
+        // never reached the woven sink, so they stay out.
+        if event.kind == "minecraft:item" {
+            return;
+        }
+        let state = match pure_state(&*level, event.state) {
+            Some(state) => state,
+            None => return,
+        };
+        let block = state.block.to_string();
+        if !block_api_v1::has_fall_on(&block) {
+            return;
+        }
+        // The pure context's `damage` is the value both Horizon lines
+        // wired through this seam: the host's damage multiplier (the
+        // host sanitizes a part's multiplier answer exactly as the
+        // pure dispatcher clamps it). Distance is an input only —
+        // the canonical chain never read a distance edit back — and
+        // the pure context carries no write requests, so
+        // `event.writes` is left untouched.
+        let mut context = FallOnContext {
+            state,
+            pos: pos(event.pos),
+            entity: event.entity,
+            kind: event.kind.to_owned(),
+            distance: event.distance,
+            damage: event.damage_multiplier,
+        };
+        block_api_v1::fall_on(&block, &mut context);
+        event.damage_multiplier = context.damage;
+    }
+
+    /// The path-node row (`pluto-path-node-type`): the block's path
+    /// classification for an arbitrary state, asked with no mob,
+    /// exactly as the woven query was.
+    fn block_path_type(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut mod_api::BlockPathTypeEvent,
+    ) -> Option<mod_api::PathType> {
+        let view = LevelView { level };
+        let state = pure_state(level, event.state)?;
+        let context = PathNodeTypeContext { state, pos: pos(event.pos), view: &view, entity: None, kind: None };
+        block_api_v1::path_node_type(&context).map(native_path_type)
     }
 
     /// The block-settings row's runtime half: a behaviour's static piston

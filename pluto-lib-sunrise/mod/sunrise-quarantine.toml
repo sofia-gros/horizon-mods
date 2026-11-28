@@ -263,19 +263,6 @@ bindings = [
 ]
 
 [[native.mixin]]
-id = "pluto-path-node-type"
-target = "sunrise_client_lib::mobs::path::MobWorld<'_>::path_type_from_state"
-kind = "HEAD"
-cancellable = true
-helper = "src/pluto-block-path-head.rs"
-bindings = [
- { name = "world", ty = "&crate::mobs::MobWorld<'_>", value = "self" },
- { name = "x", ty = "i32", value = "x" },
- { name = "y", ty = "i32", value = "y" },
- { name = "z", ty = "i32", value = "z" }
-]
-
-[[native.mixin]]
 id = "pluto-mob-inside-motion"
 target = "sunrise_client_lib::mobs::ai::effects_from_blocks"
 kind = "HEAD"
@@ -322,14 +309,6 @@ bindings = [
 ]
 
 [[native.mixin]]
-id = "pluto-mob-fall-damage"
-target = "sunrise_client_lib::mobs::living::Mob::mod_block_fall"
-kind = "HEAD"
-cancellable = true
-helper = "src/pluto-mob-fall-head.rs"
-bindings = [{ name = "mob", ty = "&crate::mobs::Mob", value = "self" }, { name = "contact", ty = "Option<(&crate::mobs::MobWorld<'_>, [i32; 3])>", value = "contact" }, { name = "distance", ty = "f64", value = "distance" }, { name = "damage", ty = "f32", value = "damage" }]
-
-[[native.mixin]]
 id = "pluto-mob-after-fall"
 target = "sunrise_client_lib::mobs::living::Mob::do_move"
 kind = "HEAD"
@@ -344,14 +323,6 @@ kind = "HEAD"
 cancellable = true
 helper = "src/pluto-block-motion-head.rs"
 bindings = [{ name = "world", ty = "&mut crate::motion::MotionWorld<'_, '_, '_>", value = "&mut *self" }, { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" }, { name = "x", ty = "bool", value = "x" }, { name = "z", ty = "bool", value = "z" }, { name = "resolved", ty = "sunrise_core::geometry::Vec3", value = "resolved" }]
-
-[[native.mixin]]
-id = "pluto-block-fall-damage"
-target = "sunrise_client_lib::landing::MotionWorld<'_,'_,'_>::mod_block_fall"
-kind = "HEAD"
-cancellable = true
-helper = "src/pluto-block-fall-head.rs"
-bindings = [{ name = "world", ty = "&crate::motion::MotionWorld<'_, '_, '_>", value = "self" }, { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" }, { name = "position", ty = "sunrise_core::position::BlockPos", value = "position" }, { name = "distance", ty = "f64", value = "distance" }, { name = "damage", ty = "f32", value = "damage" }]
 
 [[native.mixin]]
 id = "pluto-creative-rebuild"

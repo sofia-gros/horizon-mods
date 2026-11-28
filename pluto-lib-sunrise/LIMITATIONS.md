@@ -21,8 +21,8 @@ this page is the feature-level summary.
 - The mob-split dressing (extra children of a split mob lose their
   equipment/state dressing) and the projectile-impact game hooks.
 - Entity hurt handling on the game side.
-- Fall damage and landing: the fall/landing state machines, block
-  fall contact and after-fall handling.
+- Fall damage and landing: the fall/landing state machines and
+  after-fall handling.
 - Entity spawn finalisation (spawners, raids, structure spawns),
   spawn-placement consultation, entity seating of players, entity
   teleport and particle access, and the entity-particle event kind.
@@ -32,10 +32,10 @@ this page is the feature-level summary.
 - Structure generation and placement, tree placement, and the
   structure command — Sunrise's world generation is laid out
   differently and this family is being re-ported.
-- Block placement context on the game side, block path-node queries,
-  swept-inside contact events, contact sounds and contact effects,
-  movement restitution for blocks and mobs, and block facts
-  publishing / block-entity revision notices.
+- Block placement context on the game side, swept-inside contact
+  events, contact sounds and contact effects, movement restitution
+  for blocks and mobs, and block facts publishing / block-entity
+  revision notices.
 - Fluid rendering assembly hook and fluid use on the game side.
 - Cloud creation and insertion into the world.
 - The world-generation level surface (configured features access).
