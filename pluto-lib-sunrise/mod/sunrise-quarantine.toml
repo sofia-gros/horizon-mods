@@ -303,14 +303,6 @@ bindings = [
  { name = "splash", ty = "&mut dyn FnMut(sunrise_client::entities::ItemSplash)", value = "&mut *splash" }
 ]
 
-# Strictly transient shared-borrow access; no saved attachment is decoded here.
-[[native.module]]
-id = "pluto-attachment-transient"
-file = "crates/sunrise-world/src/attachments.rs"
-name = "pluto_attachment_transient"
-source = "src/pluto-attachment-transient.rs"
-visibility = "pub"
-
 # Item callbacks replace only vertical restitution, preserving the native tick.
 # Direct-host preparation transfers this site: Mixins cannot capture local contact.
 [[native.mixin]]

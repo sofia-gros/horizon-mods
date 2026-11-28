@@ -34,7 +34,6 @@ Error classes: NR = `E_MIXIN_NOT_REPLACEABLE`, TM =
 | `max-damage` | mixin | NR | `sunrise_client_lib::lan::guest::stack_to_network` | sunrise#5947 — guest stack network conversion extension points / decoded-baseline accessor for Wire |
 | `movement-table` | mixin | NR | `sunrise_world::movement_properties::MovementProperties<'_>::bind` | sunrise#5934 — reach for MovementProperties::bind |
 | `pluto-advancement-tags-clear` | mixin | NR | `sunrise_client_render::chunk_map::ChunkMap::clear` | sunrise#5932 — per-entity/per-level instance identity tokens (the per-instance state these rows clear has no move-stable identity at this pin) |
-| `pluto-attachment-transient` | module | MD | `crates/sunrise-world/src/attachments.rs` | no dedicated filing — module destination refused at this pin (crates/sunrise-world/src/attachments.rs); Attachments Descriptor/Key re-design surface (GAPS section C2) |
 | `pluto-block-after-fall` | mixin | NR | `sunrise_client_lib::motion::<MotionWorld<'_,'_,'_> as EntityMoveWorld>::restitute` | sunrise#5074 — delivered upstream (PR #6073, living_travel_moved); returns at next re-pin + connection |
 | `pluto-block-entity-revision` | mixin | NR | `sunrise_client_render::chunk::block_entity::ModBlockEntity::revision` | sunrise#5961 — invalidate a mod block entity kept geometry on client-only data change |
 | `pluto-block-facts-publish` | mixin | NR | `sunrise_client::game::world_rest::load_world_rest` | sunrise#5963 — publish from Resources when world resources load (block-facts table) |
@@ -100,6 +99,35 @@ Error classes: NR = `E_MIXIN_NOT_REPLACEABLE`, TM =
 | `tool-decode` | mixin | NR | `sunrise_client_lib::item_sync::from_network` | sunrise#5947 — guest stack network conversion extension points / decoded-baseline accessor for Wire |
 | `tool-encode` | mixin | NR | `sunrise_client_lib::lan::guest::stack_to_network` | sunrise#5947 — guest stack network conversion extension points / decoded-baseline accessor for Wire |
 | `wire-read` | module | MD | `crates/sunrise-items/src/item_data.rs` | sunrise#5947 — guest stack network conversion extension points / decoded-baseline accessor for Wire |
+
+## Addendum 2026-11-28 — attachment-transient connected at the current pin
+
+`pluto-attachment-transient` left this ledger without a re-pin. Its
+staged destination (`crates/sunrise-world/src/attachments.rs`) no
+longer exists at SDK ba1f24e4ad41 — the attachments system moved to
+`sunrise-mod-runtime` — but the pin runtime surface serves the peek
+contract directly: `Attachments::entry` yields the shared immutable
+binding without decoding or inserting, and `AttachmentEntry::read`
+validates policy internally and answers decoded values only. The
+module is restored to the manifest against
+`crates/sunrise-client/src/client_lib.rs` — a crate that can name the
+runtime types (sunrise-world has no `sunrise-mod-runtime`
+dependency) — with its body rewritten against
+`sunrise_mod_runtime::attachments` and the transient guard
+reproduced from the type's public fields (`codec` / `copy_on_death`
+/ `sync_codec`). Its row and quarantine block are deleted. The
+runtime attachments source is byte-identical between the pin and
+upstream/main, so the connection matches upstream's current shape.
+Residual: `Attachments::entry` first runs `check_namespace` over the
+holder's preserved raw NBT, so a holder whose saved raw compound has
+a non-compound entry under the queried namespace yields
+`Err(InvalidNamespace)` where the old map read answered `None`; no
+admitted transient type can itself create that state (transient
+types are never saved), and the store's own decoded reads go through
+the same path. Consumer rewiring (`pluto-contact-effects` reads its
+queue through this peek) is that row's own work: its
+`crate::attachments::` import, `world.attachments` field and
+map-style calls are stale against the redesign independently.
 
 ## Return procedure
 

@@ -184,6 +184,14 @@ name = "pluto_contact_pending"
 source = "src/pluto-contact-pending.rs"
 visibility = "pub"
 
+# Strictly transient shared-borrow access; no saved attachment is decoded here.
+[[native.module]]
+id = "pluto-attachment-transient"
+file = "crates/sunrise-client/src/client_lib.rs"
+name = "pluto_attachment_transient"
+source = "src/pluto-attachment-transient.rs"
+visibility = "pub"
+
 # Concrete mob landing uses the same callbacks, preserving native fall/contact order.
 [[native.module]]
 id = "pluto-item-use"
