@@ -22,6 +22,7 @@
 //! precedes this one. The `register()` bodies are shared with the Horizon edition
 //! unchanged — only this entry block is converted, per the master-sync discipline for the
 //! Sunrise tree (seed by conversion, then maintain in place).
+mod settings;
 mod stars;
 mod stars_table;
 mod static_sky;
@@ -39,20 +40,42 @@ pub struct Mod;
 impl mod_api::Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, cx: &RegistrationContext) {
         // The registrations go into PlutoLib's own registries, not the game's
-        // registrar; PlutoLib consumes them from its side of the bridge. The two
-        // parameters are the hook's contract and are intentionally unused here.
-        let _ = registrar;
+        // registrar; PlutoLib consumes them from its side of the bridge. The
+        // setting is the one exception: settings are owner-bound (the game
+        // delivers them, and their change notices, to the mod that registered
+        // them), so after declaring it into the pure registry this hook hands
+        // it to the game under Stellarsky's own name through PlutoLib's
+        // bridge entry.
         let _ = cx;
+        settings::register();
+        pluto_lib::register_declared(registrar, "stellarsky");
         // The registries validate each layer whole before taking it, and the
         // crate's tests pin that these exact layers pass; a refusal would leave
         // that half of the sky to whatever else draws it.
         let _ = crate::register();
         let _ = static_sky::register();
     }
+
+    fn setting_changed(&self, host: &dyn mod_api::Host, event: &mut mod_api::SettingChangedEvent<'_>) {
+        // Delivered to Stellarsky because the setting is Stellarsky's;
+        // PlutoLib's bridge keeps the shared mirror (and the CHANGED event,
+        // which re-registers the layer) current from the notice.
+        pluto_lib::setting_changed(host, event);
+    }
+
+    fn client_player_logging_in(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ClientPlayerLoggingInEvent) {
+        let _ = (host, event);
+        // PlutoLib's own login hook seeds the settings mirror from the
+        // game's store first (mods run in dependency order), so the value
+        // the player left last session is readable only from here on; the
+        // registration-time layer wore the declared default until now.
+        let _ = settings::apply();
+    }
 }
 
 /// Register the Overworld's dynamic sky layer (world 0, the world PlutoLib's
-/// sky transport serves). Re-registering replaces the layer.
+/// sky transport serves), as the dynamic-stars setting currently reads.
+/// Re-registering replaces the layer.
 pub fn register() -> Result<(), String> {
-    pluto_lib::SkyRegistry::register(0, stars::layer())
+    settings::apply()
 }
