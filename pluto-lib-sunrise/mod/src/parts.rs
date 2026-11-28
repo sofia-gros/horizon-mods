@@ -708,9 +708,13 @@ struct PlutoMenuPart {
 impl mod_api::MenuPart for PlutoMenuPart {
     fn menu_subscribed(&self) -> &'static [Option<mod_api::HookId>] { self.subscribed }
 
-    fn menu_clicked(&self, _host: &mut dyn mod_api::ServerHost, event: &mut mod_api::MenuClickedEvent<'_>) -> mod_api::Flow {
+    fn menu_clicked(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::MenuClickedEvent<'_>) -> mod_api::Flow {
         screen_handler_api_v1::menu_clicked(event.uuid, event.window, event.slot, event.button, event.mode);
-        mod_api::Flow::Continue
+        if self.dispatch_slot_click(host, event) {
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
     }
 
     fn menu_button(&self, event: &mut mod_api::MenuButtonEvent<'_>) {
@@ -766,6 +770,342 @@ impl mod_api::MenuPart for PlutoMenuPart {
                     let _ = player.give_stack(host, stack);
                 }
             }
+        }
+    }
+}
+
+impl PlutoMenuPart {
+    /// Hands a click to the pure handler registered for exactly this slot
+    /// and action (`ScreenHandlerType::on_slot_click`, audit D7): the
+    /// handler owns the click, so a true answer cancels the menu's default
+    /// action. Only block-entity menus are served — the handler's context
+    /// is the opened block entity's position and saved data, resolved
+    /// through the live menu's slot backings; an item or blockless menu
+    /// has no block entity to resolve and keeps the native click. The
+    /// click runs inside a host transaction, the live menu's equivalent
+    /// of the staged state the pure contract describes: the handler's
+    /// edits settle together or not at all.
+    fn dispatch_slot_click(&self, host: &mut dyn mod_api::ServerHost, event: &mod_api::MenuClickedEvent<'_>) -> bool {
+        use mod_api::HostTransaction;
+        use screen_handler_api_v1::SlotAction;
+        // The mode is the click type's id (the vocabulary's `menu_clicked`
+        // doc): pickup, quick move, swap and throw are the operations the
+        // pure contract names; clone, drag and pick-all remain native.
+        let action = match event.mode {
+            0 => SlotAction::Pickup,
+            1 => SlotAction::QuickMove,
+            2 => SlotAction::Swap,
+            4 => SlotAction::Throw,
+            _ => return false,
+        };
+        // The button gates the woven click bridge applies: a swap names a
+        // hotbar button or the offhand, every other operation a mouse
+        // button.
+        let valid_button = match action {
+            SlotAction::Swap => (0..=8).contains(&event.button) || event.button == 40,
+            _ => (0..=1).contains(&event.button),
+        };
+        if !valid_button {
+            return false;
+        }
+        let Ok(slot) = usize::try_from(event.slot) else { return false };
+        let Some(handler) = screen_handler_api_v1::slot_click(&self.key, slot, action) else { return false };
+        let mut handled = false;
+        let _ = host.transaction(|host, tx| {
+            handled = self.run_slot_click(host, tx, event, slot, action, &handler);
+            Ok::<_, ()>(())
+        });
+        handled
+    }
+
+    fn run_slot_click(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        tx: &mod_api::TransactionContext,
+        event: &mod_api::MenuClickedEvent<'_>,
+        slot: usize,
+        action: screen_handler_api_v1::SlotAction,
+        handler: &screen_handler_api_v1::SlotClickHandler,
+    ) -> bool {
+        let Some(player) = host.player(event.uuid) else { return false };
+        let Some(menu) = player.container_menu(host) else { return false };
+        if menu.container_id(host) != Some(event.window) {
+            return false;
+        }
+        let slot_count = menu.slot_count(host).unwrap_or(0);
+        if slot >= slot_count {
+            return false;
+        }
+        // The block entity the menu was opened on, through the slots that
+        // show its storage: the clicked slot first, then the menu's own
+        // order. (A linked section's slots name the neighbour instead; a
+        // handler's own slots are declared before any linked ones.)
+        let mut backing = None;
+        for index in std::iter::once(slot).chain(0..slot_count) {
+            if let Some(mod_api::MenuSlotBacking::BlockEntity { level, pos, .. }) = menu.slot_backing(host, index) {
+                backing = Some((level, pos));
+                break;
+            }
+        }
+        let Some((level, pos)) = backing else { return false };
+        let Some(entity) = host.block_entity(level, pos) else { return false };
+        let Some(saved) = entity.data(host) else { return false };
+        let mut data = crate::hooks::compound_from_tag(&saved);
+        // The snapshot convention the other dispatches use: a holder's
+        // modeled item slots are separate from its saved compound.
+        data.remove("Items");
+        let original = data.clone();
+        let player_ref = ServerPlayer { uuid: event.uuid, name: player.name(host).unwrap_or_default().to_owned() };
+        {
+            let mut access = LiveMenu { host: &mut *host, tx, menu, player };
+            handler(&mut screen_handler_api_v1::SlotClick {
+                pos,
+                player: &player_ref,
+                authoritative: true,
+                slot,
+                button: event.button,
+                action,
+                data: &mut data,
+                menu: &mut access,
+            });
+        }
+        if data != original {
+            let _ = entity.merge_data(host, crate::hooks::compound_to_tag(&data));
+            // The menu-data mirror, as in `Snapshot::commit`.
+            if let Some(Nbt::IntArray(values)) = data.get("pluto:menu_data") {
+                let _ = entity.set_data_slots(host, values.clone());
+            }
+        }
+        true
+    }
+}
+
+/// The pure [`MenuAccess`](screen_handler_api_v1::MenuAccess) over the
+/// live menu a click arrived on: reads are the menu's own, and writes go
+/// through the game's storage setters and item places inside the click's
+/// transaction, so they follow the slots' rules and settle (or roll
+/// back) with it — the live equivalent of the staged menu state the
+/// contract describes.
+struct LiveMenu<'a> {
+    host: &'a mut dyn mod_api::ServerHost,
+    tx: &'a mod_api::TransactionContext,
+    menu: mod_api::MenuRef,
+    player: mod_api::PlayerRef,
+}
+
+impl LiveMenu<'_> {
+    /// How many of `stack` the slot takes in total (its placement rule
+    /// and stack limit, the game's own answer): a handler-backed slot
+    /// answers only the server-action probe.
+    fn slot_capacity(&mut self, slot: usize, stack: &ItemSlot) -> u32 {
+        let Some(native) = crate::hooks::native_slot(Some(stack.clone())) else { return 0 };
+        if let Some(capacity) = self.menu.slot_holds(&*self.host, slot, &native) {
+            return capacity;
+        }
+        self.menu.probe_slot_holds(&mut *self.host, slot, &native).ok().flatten().unwrap_or(0)
+    }
+
+    /// Sets what a slot's item place holds, in a nested transaction that
+    /// is aborted unless the place ends up holding exactly what was
+    /// asked: a place write may spill what does not fit where the game
+    /// puts split-off items, and a direct set must not.
+    fn set_place_stack(&mut self, place: &mod_api::ItemPlace, stack: Option<ItemSlot>) -> bool {
+        use mod_api::HostTransaction;
+        let mut done = false;
+        let _ = self.host.transaction(|host, tx| {
+            done = place_set(place, host, tx, stack.clone());
+            if done { Ok::<_, ()>(()) } else { Err(()) }
+        });
+        done
+    }
+}
+
+/// The whole-stack set behind [`LiveMenu::set_place_stack`]: replace,
+/// resize or clear the place's stack with the game's own transfer
+/// primitives. A shortfall answers false; the caller's nested
+/// transaction then puts everything back.
+fn place_set(place: &mod_api::ItemPlace, host: &mut dyn mod_api::ServerHost, tx: &mod_api::TransactionContext, stack: Option<ItemSlot>) -> bool {
+    let amount = place.amount(host);
+    match stack {
+        None => {
+            if amount == 0 {
+                return true;
+            }
+            let Some(resource) = place.resource(host) else { return false };
+            place.extract(host, tx, &resource, amount).is_ok_and(|taken| taken == amount)
+        }
+        Some(want) => {
+            let Some(native) = crate::hooks::native_slot(Some(want.clone())) else { return false };
+            let resource = mod_api::ItemResource::of(&native);
+            if amount > 0 {
+                let Some(current) = place.resource(host) else { return false };
+                if current.matches(&native) {
+                    if want.count == amount {
+                        return true;
+                    }
+                    if want.count > amount {
+                        return place.insert(host, tx, &resource, want.count - amount).is_ok_and(|put| put == want.count - amount);
+                    }
+                    return place.extract(host, tx, &resource, amount - want.count).is_ok_and(|taken| taken == amount - want.count);
+                }
+                if !place.extract(host, tx, &current, amount).is_ok_and(|taken| taken == amount) {
+                    return false;
+                }
+            }
+            place.insert(host, tx, &resource, want.count).is_ok_and(|put| put == want.count)
+        }
+    }
+}
+
+impl screen_handler_api_v1::MenuAccess for LiveMenu<'_> {
+    fn slot_count(&self) -> usize {
+        self.menu.slot_count(&*self.host).unwrap_or(0)
+    }
+
+    fn stack(&self, slot: usize) -> Option<ItemSlot> {
+        self.menu.slot(&*self.host, slot).flatten().and_then(|stack| crate::hooks::slot_of(&stack))
+    }
+
+    fn set_stack(&mut self, slot: usize, stack: Option<ItemSlot>) -> bool {
+        if slot >= self.slot_count() {
+            return false;
+        }
+        let native = crate::hooks::native_slot(stack.clone());
+        match self.menu.slot_backing(&*self.host, slot) {
+            // The menu's own storage, set directly, as the staged set does.
+            Some(mod_api::MenuSlotBacking::BlockEntity { level, pos, slot: inner }) => {
+                let Some(entity) = self.host.block_entity(level, pos) else { return false };
+                entity.set_item_slot(&mut *self.host, self.tx, inner as u32, native).is_ok()
+            }
+            Some(mod_api::MenuSlotBacking::Player(index)) => {
+                self.player.set_inventory_slot(&mut *self.host, index as u32, native).is_ok()
+            }
+            Some(mod_api::MenuSlotBacking::Ender(index)) => {
+                self.player.set_ender_chest_slot(&mut *self.host, index as u32, native).is_ok()
+            }
+            // Nothing goes into or out of a crafting result by a set.
+            Some(mod_api::MenuSlotBacking::CraftResult) => false,
+            _ => self.set_place_stack(&mod_api::ItemPlace::MenuSlot { menu: self.menu, slot }, stack),
+        }
+    }
+
+    fn swap_stack(&self, button: i32) -> Option<ItemSlot> {
+        // The swap targets ride the menu as its player slots (the hotbar
+        // and offhand indices are the inventory's own numbers).
+        let index = (0..self.slot_count()).find(|&index| {
+            matches!(self.menu.slot_backing(&*self.host, index), Some(mod_api::MenuSlotBacking::Player(player)) if player == button as usize)
+        })?;
+        self.stack(index)
+    }
+
+    fn set_swap_stack(&mut self, button: i32, stack: Option<ItemSlot>) -> bool {
+        if !(0..=8).contains(&button) && button != 40 {
+            return false;
+        }
+        self.player.set_inventory_slot(&mut *self.host, button as u32, crate::hooks::native_slot(stack)).is_ok()
+    }
+
+    fn carried(&self) -> Option<ItemSlot> {
+        self.menu.carried(&*self.host).flatten().and_then(|stack| crate::hooks::slot_of(&stack))
+    }
+
+    fn set_carried(&mut self, stack: Option<ItemSlot>) {
+        let place = self.menu.cursor();
+        self.set_place_stack(&place, stack);
+    }
+
+    fn same_item_and_components(&self, left: &ItemSlot, right: &ItemSlot) -> bool {
+        match (crate::hooks::native_slot(Some(left.clone())), crate::hooks::native_slot(Some(right.clone()))) {
+            (Some(left), Some(right)) => mod_api::ItemResource::of(&left).matches(&right),
+            _ => false,
+        }
+    }
+
+    fn max_stack_count(&self, stack: &ItemSlot) -> u32 {
+        // A registered per-stack maximum (a filled tank stacks to 16) wins
+        // over the item's own, as in the woven bridge.
+        if let Some(limit) = crate::pure::item_api_v1::max_stack_size(&crate::pure::item_api_v1::MaxStackSizeContext {
+            item: stack.item.to_string(),
+            custom_data: stack.custom_data.clone(),
+        }) {
+            return limit;
+        }
+        let host: &dyn mod_api::Host = &*self.host;
+        mod_api::__private::item_key(&stack.item.to_string()).and_then(|key| host.max_stack_size(key)).unwrap_or(0)
+    }
+
+    fn move_stack(&mut self, stack: &mut ItemSlot, start: usize, end: usize, reverse: bool) -> bool {
+        if start >= end || stack.count == 0 {
+            return false;
+        }
+        let order: Vec<usize> = if reverse { (start..end).rev().collect() } else { (start..end).collect() };
+        let mut moved = false;
+        // Top up the slots already holding the item, then the empty ones,
+        // as the game's own shift-click move does.
+        for &index in &order {
+            if stack.count == 0 {
+                break;
+            }
+            let Some(existing) = self.stack(index) else { continue };
+            if existing.count == 0 || !self.same_item_and_components(&existing, stack) {
+                continue;
+            }
+            let room = self.slot_capacity(index, stack).saturating_sub(existing.count);
+            if room == 0 {
+                continue;
+            }
+            let take = room.min(stack.count);
+            let mut filled = existing.clone();
+            filled.count += take;
+            if self.set_stack(index, Some(filled)) {
+                stack.count -= take;
+                moved = true;
+            }
+        }
+        for &index in &order {
+            if stack.count == 0 {
+                break;
+            }
+            if self.stack(index).is_some_and(|held| held.count > 0) {
+                continue;
+            }
+            let capacity = self.slot_capacity(index, stack);
+            if capacity == 0 {
+                continue;
+            }
+            let take = capacity.min(stack.count);
+            let mut placed = stack.clone();
+            placed.count = take;
+            if self.set_stack(index, Some(placed)) {
+                stack.count -= take;
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    fn crafting_remainder(&self, stack: &ItemSlot) -> Option<ItemSlot> {
+        let native = crate::hooks::native_slot(Some(stack.clone()))?;
+        let host: &dyn mod_api::Host = &*self.host;
+        host.item_crafting_remainder(&native).and_then(|stack| crate::hooks::slot_of(&stack))
+    }
+
+    fn give_stack(&mut self, stack: ItemSlot) {
+        let Some(native) = crate::hooks::native_slot(Some(stack)) else { return };
+        // What the inventory could not take and the give itself could not
+        // drop comes back; drop it here so the stack still leaves the
+        // menu, as the contract's give does.
+        if let Ok(Some(rest)) = self.player.give_stack(&mut *self.host, native) {
+            let _ = self.player.drop_stack(&mut *self.host, rest, true);
+        }
+    }
+
+    fn drop_stack(&mut self, stack: &ItemSlot) {
+        let Some(native) = crate::hooks::native_slot(Some(stack.clone())) else { return };
+        // A refused drop hands the stack back untouched; return it to the
+        // player rather than lose it.
+        if let Ok(Some(returned)) = self.player.drop_stack(&mut *self.host, native, true) {
+            let _ = self.player.give_stack(&mut *self.host, returned);
         }
     }
 }
