@@ -648,6 +648,54 @@ impl BlockPart for PlutoBlockPart {
         block_api_v1::fire_odds(block)
     }
 
+    /// The inside-motion rows (sunrise#5076): the host's `entity_inside`
+    /// walk replaces the three woven per-carrier sweeps (player, item,
+    /// mob) at once — it fires for every carrier, keyed by this block's
+    /// state, mid-sweep where vanilla runs `Block.entityInside`. The
+    /// pure callback runs at the step flush, lent the live entity
+    /// through the view; the first effect slot's `run_before` is the
+    /// flush position closest to the contact moment the woven seams
+    /// dispatched at, and it runs even when no Freeze is queued.
+    ///
+    /// Field residuals at this pin, because the view exposes no more:
+    /// a player's `suppressing_bounce` reads `false` (no sneaking state
+    /// on the view; the woven mob and item seams passed `false` too),
+    /// `previous_position` repeats the current position (no previous
+    /// position on the view), a `sync_velocity` request is honoured
+    /// only by writing a changed velocity back through the view, and a
+    /// requested `step_sound` is dropped (no sound verb on the view).
+    fn entity_inside(&self, level: &mut dyn LevelRandomHost, event: &mut mod_api::EntityInsideEvent<'_>) {
+        let state = match pure_state(&*level, event.state) {
+            Some(state) => state,
+            None => return,
+        };
+        let Some(callback) = block_api_v1::inside_motion_handler(&state.block.to_string()) else { return };
+        let pos = pos(event.pos);
+        let entity = event.entity;
+        let kind = event.kind.to_string();
+        event.run_before(mod_api::InsideEffect::Freeze, move |view| {
+            let position = view.position();
+            let velocity = view.velocity();
+            let mut context = block_api_v1::EntityInsideMotionContext {
+                state: state.clone(),
+                pos,
+                entity,
+                kind: kind.clone(),
+                server: true,
+                suppressing_bounce: false,
+                position,
+                previous_position: position,
+                velocity,
+                sync_velocity: false,
+                step_sound: None,
+            };
+            block_api_v1::apply_inside_motion(&callback, &mut context);
+            if context.velocity != velocity {
+                view.set_velocity(context.velocity);
+            }
+        });
+    }
+
     /// The block-settings row's runtime half: a behaviour's static piston
     /// reaction, answered from the same registry the declaration vocabulary
     /// (`BlockProperties.push_reaction`) mirrors at content load.

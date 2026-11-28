@@ -22,7 +22,7 @@ this page is the feature-level summary.
   equipment/state dressing) and the projectile-impact game hooks.
 - Entity hurt handling on the game side.
 - Fall damage and landing: the fall/landing state machines, block
-  fall contact, inside-motion and after-fall handling.
+  fall contact and after-fall handling.
 - Entity spawn finalisation (spawners, raids, structure spawns),
   spawn-placement consultation, entity seating of players, entity
   teleport and particle access, and the entity-particle event kind.
