@@ -198,7 +198,8 @@ fn deliver(world: &mut dyn ItemWorld, transit: &mut Transit) -> Delivery {
 }
 
 /// The extraction step: while powered, one item every [`EXTRACT_PERIOD`] ticks out of the
-/// container the pipe faces, taken only from a slot the neighbour lists as takeable.
+/// container it faces — or, when the faced side has none, the first neighbouring container
+/// in `Direction::ALL` order — taken only from a slot the neighbour lists as takeable.
 fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direction) {
     if !state.powered {
         state.clock = 0;
@@ -212,14 +213,33 @@ fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direct
     if state.transit.len() >= MAX_TRANSIT {
         return;
     }
-    let Some(to) = choose_exit(state, world, facing, None) else { return };
-    let Some(slots) = world.slots_at(facing) else { return };
+    // The pull source: the container the pipe faces when there is one. When the
+    // faced side has no container — the pipe was placed beside or below the
+    // chest it should drain — the first other side in `Direction::ALL` order
+    // that has one becomes the source: attachment, not the placement click,
+    // decides what the pipe drains.
+    let mut source = facing;
+    let mut slots = world.slots_at(facing);
+    if slots.is_none() {
+        for side in Direction::ALL {
+            if side == facing {
+                continue;
+            }
+            if let Some(found) = world.slots_at(side) {
+                source = side;
+                slots = Some(found);
+                break;
+            }
+        }
+    }
+    let Some(slots) = slots else { return };
+    let Some(to) = choose_exit(state, world, source, None) else { return };
     for slot in slots {
         if !slot.can_take || slot.stack.is_none() {
             continue;
         }
-        if let Some(taken) = world.extract_at(facing, slot.slot, 1) {
-            state.transit.push(Transit { stack: taken, from: facing, to, ticks: TRAVEL_TICKS, retries: 0 });
+        if let Some(taken) = world.extract_at(source, slot.slot, 1) {
+            state.transit.push(Transit { stack: taken, from: source, to, ticks: TRAVEL_TICKS, retries: 0 });
             return;
         }
     }

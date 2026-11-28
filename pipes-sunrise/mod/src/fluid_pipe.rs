@@ -62,41 +62,63 @@ fn sized(stack: &FluidStack, amount: u32) -> FluidStack {
 }
 
 /// The extraction step: while powered, draw from the tank the pipe faces into its own tank,
-/// never mixing fluids.
-fn extract_step(state: &FlowState, kind: Kind, facing: Direction, held: Option<FluidStack>, world: &mut dyn FluidWorld) -> Option<FluidStack> {
+/// never mixing fluids. Returns the tank's new contents and the side drawn from — the side
+/// distribution must not push straight back into. When the faced side has no tank, the first
+/// other side in `Direction::ALL` order that has one is drawn from instead.
+fn extract_step(state: &FlowState, kind: Kind, facing: Direction, held: Option<FluidStack>, world: &mut dyn FluidWorld) -> (Option<FluidStack>, Direction) {
     if kind != Kind::Extraction || !state.powered {
-        return held;
+        return (held, facing);
     }
     let room = CAPACITY - held.as_ref().map_or(0, |stack| stack.amount);
     if room == 0 {
-        return held;
+        return (held, facing);
     }
-    let Some(tanks) = world.tanks_at(facing) else { return held };
-    let Some(source) = tanks.iter().find_map(|tank| tank.fluid.clone()) else { return held };
-    if held.as_ref().is_some_and(|own| !own.same_fluid(&source)) {
-        return held;
+    // The draw source: the tank the pipe faces when there is one; otherwise
+    // the first other side in `Direction::ALL` order that has one, so a pipe
+    // placed beside or below a tank still draws from it.
+    let mut source = facing;
+    let mut tanks = world.tanks_at(facing);
+    if tanks.is_none() {
+        for side in Direction::ALL {
+            if side == facing {
+                continue;
+            }
+            if let Some(found) = world.tanks_at(side) {
+                source = side;
+                tanks = Some(found);
+                break;
+            }
+        }
     }
-    let Some(drained) = world.drain_at(facing, room.min(EXTRACT_RATE)) else { return held };
+    let Some(tanks) = tanks else { return (held, facing) };
+    let Some(source_fluid) = tanks.iter().find_map(|tank| tank.fluid.clone()) else { return (held, source) };
+    if held.as_ref().is_some_and(|own| !own.same_fluid(&source_fluid)) {
+        return (held, source);
+    }
+    let Some(drained) = world.drain_at(source, room.min(EXTRACT_RATE)) else { return (held, source) };
     if held.as_ref().is_some_and(|own| !own.same_fluid(&drained)) {
         // The source gave a fluid other than the one its tanks listed first (a multi-tank
         // block): hand it straight back rather than mixing or voiding it.
-        world.fill_at(facing, &drained, true);
-        return held;
+        world.fill_at(source, &drained, true);
+        return (held, source);
     }
-    Some(match held {
-        Some(mut own) => {
-            own.amount += drained.amount;
-            own
-        }
-        None => drained,
-    })
+    (
+        Some(match held {
+            Some(mut own) => {
+                own.amount += drained.amount;
+                own
+            }
+            None => drained,
+        }),
+        source,
+    )
 }
 
 /// One tick of a fluid pipe: the extraction step, then distribution of what the tank holds.
 /// Returns the tank's new contents. Fluid is only ever moved, never created or voided: an
 /// amount leaves this tank only when a neighbour's fill reports it taken.
 pub fn tick(state: &mut FlowState, kind: Kind, facing: Direction, tank: Option<FluidStack>, world: &mut dyn FluidWorld) -> Option<FluidStack> {
-    let mut held = extract_step(state, kind, facing, tank, world);
+    let (mut held, source) = extract_step(state, kind, facing, tank, world);
     let Some(mut current) = held.clone() else { return held };
     let mut budget = RATE;
     let start = state.cursor.rem_euclid(6) as usize;
@@ -105,7 +127,7 @@ pub fn tick(state: &mut FlowState, kind: Kind, facing: Direction, tank: Option<F
             break;
         }
         let face = Direction::ALL[(start + step) % 6];
-        if kind == Kind::Extraction && face == facing {
+        if kind == Kind::Extraction && face == source {
             continue;
         }
         let Some(block) = world.block_at(face) else { continue };
