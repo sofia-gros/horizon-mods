@@ -687,30 +687,6 @@ cancellable = true
 helper = "src/station-ingredient-head.rs"
 bindings = [{ name = "value", ty = "&serde_json::Value", value = "v" }, { name = "items", ty = "&Items", value = "items" }]
 
-[[native.mixin]]
-id = "speed"
-target = "sunrise_items::items::Items::mining_speed"
-kind = "RETURN"
-helper = "src/speed.rs"
-bindings = [
-  { name = "value", ty = "f32", value = "$value" },
-  { name = "items", ty = "&Items", value = "self" },
-  { name = "held", ty = "Option<&ItemStack>", value = "held" },
-  { name = "block", ty = "&str", value = "block" },
-]
-
-[[native.mixin]]
-id = "drops"
-target = "sunrise_items::items::Items::correct_for_drops"
-kind = "RETURN"
-helper = "src/drops.rs"
-bindings = [
-  { name = "value", ty = "bool", value = "$value" },
-  { name = "items", ty = "&Items", value = "self" },
-  { name = "held", ty = "Option<&ItemStack>", value = "held" },
-  { name = "block", ty = "&str", value = "block" },
-]
-
 # ==== merged from mixins/pluto_transport_3a/sunrise-mod.toml ====
 [[native.mixin]]
 id = "max-damage"

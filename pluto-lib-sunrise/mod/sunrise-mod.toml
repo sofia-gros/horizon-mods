@@ -1000,6 +1000,76 @@ name = "pluto_terrain_cell_geometry"
 source = "src/terrain-cell-geometry.rs"
 visibility = "pub"
 
+# Tool-component answers (speed): `Items::mining_speed` is not a declared
+# internal at this pin, so the seam rides its gameplay caller. The dig's
+# `tool_speed` local in `destroy_progress_for` holds the table answer
+# before the destroy-speed modifiers and the break-speed hook read it —
+# the same point in the flow the table seam served. Rewriting the
+# function's return would rewrite finished destroy progress instead.
+[[native.mixin]]
+id = "speed"
+target = "sunrise_client::game::hand::Game<'_>::destroy_progress_for"
+kind = "MODIFY_VARIABLE"
+variable = { name = "tool_speed", ordinal = 0, at = "STORE" }
+require = 1
+ordinal = 0
+helper = "src/speed.rs"
+bindings = [
+  { name = "value", ty = "f32", value = "$value" },
+  { name = "game", ty = "&Game<'_>", value = "&*self" },
+  { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" },
+]
+
+# The level query for a stack's destroy speed returns the table answer
+# itself; the same evaluation rides its return, so a query and the dig
+# agree.
+[[native.mixin]]
+id = "speed-query"
+target = "sunrise_client::game::native_entity_refs::Game<'_>::level_block_break_speed"
+kind = "RETURN"
+helper = "src/speed-query.rs"
+bindings = [
+  { name = "value", ty = "Option<f32>", value = "$value" },
+  { name = "game", ty = "&Game<'_>", value = "&*self" },
+  { name = "level", ty = "LevelRef", value = "level" },
+  { name = "pos", ty = "[i32; 3]", value = "pos" },
+  { name = "tool", ty = "Option<&ItemStack>", value = "tool" },
+]
+
+# Tool-component answers (drops): the `harvest` local in
+# `acting_can_harvest` holds the `correct_for_drops` answer — combined
+# with the block's tool requirement, before the harvest-check dispatch
+# hears it — when the block requires a tool; when it does not, the table
+# answer was never consulted and the stored value stands. Rewriting the
+# function's return would rewrite the dispatch's answer instead.
+[[native.mixin]]
+id = "drops"
+target = "sunrise_client::game::hand::Game<'_>::acting_can_harvest"
+kind = "MODIFY_VARIABLE"
+variable = { name = "harvest", ordinal = 0, at = "STORE" }
+require = 1
+ordinal = 0
+helper = "src/drops.rs"
+bindings = [
+  { name = "value", ty = "bool", value = "$value" },
+  { name = "game", ty = "&Game<'_>", value = "&*self" },
+  { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" },
+]
+
+# The context-free correct-tool-for-drops query returns the table answer
+# itself; the same evaluation rides its return.
+[[native.mixin]]
+id = "drops-query"
+target = "sunrise_client::game::native_block_tables::BlockTables<'_>::block_state_correct_tool_for_drops"
+kind = "RETURN"
+helper = "src/drops-query.rs"
+bindings = [
+  { name = "value", ty = "Option<bool>", value = "$value" },
+  { name = "tables", ty = "&BlockTables<'_>", value = "&*self" },
+  { name = "stack", ty = "&ItemStack", value = "stack" },
+  { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" },
+]
+
 [[native.module]]
 id = "api"
 file = "crates/sunrise-world/src/lib.rs"
