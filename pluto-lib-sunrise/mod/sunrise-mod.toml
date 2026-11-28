@@ -804,7 +804,7 @@ name = "pluto_item_adapter_b2"
 source = "src/adapter.rs"
 [[native.module]]
 id = "movement-apply"
-file = "crates/sunrise-world/src/movement_properties.rs"
+file = "crates/sunrise-world/src/lib.rs"
 name = "pluto_movement"
 source = "src/movement-apply.rs"
 visibility = "pub"
@@ -815,8 +815,15 @@ visibility = "pub"
 # `MotionResources::load_with_conditions` is in the build's
 # replaceable-function index, so the weave plan refuses the entry
 # (E_MIXIN_NOT_REPLACEABLE; PC gate stage 3, 2026-11-29). The module
-# and helpers stay so the seam is ready when upstream indexes the
-# load path (sunrise#5934).
+# also stays at the crate root: the plan resolves a support module's
+# destination from its file, and a non-root file of a lower crate
+# (crates/sunrise-world/src/movement_properties.rs, tried by the
+# caller-retarget commit) does not resolve — every target then fails
+# with E_MIXIN_SOURCE "no module sunrise_client::movement_properties"
+# (same gate, second run). On un-quarantine, the module must move
+# back into movement_properties.rs in the same step (apply_bound
+# rewrites BoundMovementProperties' private states), provided the
+# plan supports the placement by then (sunrise#5934).
 
 # ==== merged from mixins/pluto_native_creative/sunrise-mod.toml ====
 [[native.module]]

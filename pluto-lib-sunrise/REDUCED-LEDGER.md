@@ -597,3 +597,17 @@ manifest, ready for the pin where upstream indexes or marks the
 motion load path (the reach ask is #5934; the functions-index gap
 for the load path is the same family). Until then the pure
 movement registry stays callable and inert on Sunrise.
+
+Second refusal, same gate: with the mixin quarantined the plan ran
+one phase further and refused every target with E_MIXIN_SOURCE
+"no module sunrise_client::movement_properties" — the retarget
+commit had also moved the movement-apply support module from the
+crate root (crates/sunrise-world/src/lib.rs, its shipped placement)
+into crates/sunrise-world/src/movement_properties.rs, and the plan
+resolves a support module's destination from its file: a non-root
+file of a lower crate does not resolve (every other support module
+in the manifest names a game-crate file or a crate root). The
+module entry is back at the crate root; on un-quarantine it must
+move back into movement_properties.rs in the same step, since
+apply_bound rewrites BoundMovementProperties' private `states`,
+provided the plan supports the placement by then.
