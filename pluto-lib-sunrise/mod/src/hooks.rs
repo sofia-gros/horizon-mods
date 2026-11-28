@@ -1632,6 +1632,11 @@ fn json_codec() -> AttachmentCodec<String> {
 
 /// The `Hooks::register` body: declare the JSON attachments and keep their issued keys.
 pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
+    // SERVER_STOPPED's dispatcher: the woven server-stopped module reads
+    // it from the shared API crate when a server run returns, and only a
+    // successful return dispatches. Installed here, before any server
+    // starts; the first install wins.
+    pluto_api::lifecycle::set_server_stopped(lifecycle_events_v1::server_stopped);
     let plain = AttachmentDescriptor::<String>::new("pluto_lib:json", String::new).serialize(json_codec());
     let synced = AttachmentDescriptor::<String>::new("pluto_lib:json_synced", String::new).serialize(json_codec()).sync(json_codec());
     if let (Ok(plain), Ok(synced)) = (registrar.register_attachment_type(plain), registrar.register_attachment_type(synced)) {
