@@ -3,7 +3,11 @@ name = "PlutoLib"
 version = "1.0.0"
 api = "0.2"
 side = "both"
+authors = ["sofia-gros"]
 license = "MIT"
+description = "PlutoLib is a library that absorbs the API differences between Horizon and Sunrise. Build your mod on PlutoLib, and you can release it for both platforms. It adds no items or blocks of its own: mods such as Classic Pipes and Stellarsky are built on it, so if a mod you want to play is built on PlutoLib, you install PlutoLib alongside it."
+homepage = "https://github.com/sofia-gros/horizon-mods"
+issues = "https://github.com/sofia-gros/horizon-mods/issues"
 
 [native]
 game = "26.3"
