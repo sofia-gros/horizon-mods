@@ -515,6 +515,29 @@ pub struct SlotClick<'a> {
     pub menu: &'a mut dyn MenuAccess,
 }
 
+/// What a ghost slot's callback receives: a click on a slot that shows a
+/// filter sample and never holds a real stack of its own.
+pub struct GhostSlot<'a> {
+    /// The block entity's position.
+    pub pos: BlockPos,
+    /// The clicking player.
+    pub player: &'a super::player_api::ServerPlayer,
+    /// False during client prediction; never use prediction for server-only effects.
+    pub authoritative: bool,
+    /// The ghost slot, counted from 0.
+    pub slot: usize,
+    /// The mouse button used (0 = left, 1 = right).
+    pub button: i32,
+    /// The sample the slot will show once the callback returns. The helper
+    /// has already set it from the click (see `ghost_slot`); change or
+    /// clear it to override.
+    pub sample: &'a mut Option<ItemSlot>,
+    /// What the player clicked with, if anything (never consumed).
+    pub carried: Option<ItemSlot>,
+    /// The block entity's saved data, which the callback may change.
+    pub data: &'a mut NbtCompound,
+}
+
 pub(crate) type SlotClickHandler = Arc<dyn Fn(&mut SlotClick<'_>) + Send + Sync>;
 
 /// A shift-click on a slot of the menu (Minecraft: `quickMoveStack`).
@@ -567,6 +590,7 @@ type Button = Arc<dyn Fn(&mut MenuButton<'_>) + Send + Sync>;
 type Rule = Arc<dyn Fn(&mut SlotRule<'_>) + Send + Sync>;
 type Move = Arc<dyn Fn(&mut QuickMove<'_>) -> bool + Send + Sync>;
 type Accept = Arc<dyn Fn(&ContainerAccept<'_>) -> bool + Send + Sync>;
+type Ghost = Arc<dyn Fn(&mut GhostSlot<'_>) + Send + Sync>;
 
 /// The window of a block's menu.
 #[derive(Clone)]
@@ -589,12 +613,13 @@ pub struct ScreenHandlerType {
     accepts: Option<Accept>,
     slot_clicks: HashMap<(usize, SlotAction), SlotClickHandler>,
     pick_all_exclusions: std::collections::HashSet<usize>,
+    ghost_slots: HashMap<usize, Option<Ghost>>,
 }
 
 impl ScreenHandlerType {
     /// A window for `block`'s menu with the given layout and nothing drawn beyond the game's panel.
     pub fn new(block: Identifier, layout: ScreenLayout) -> Self {
-        Self { block, layout, draw: None, links: None, dynamic_slots: None, click: None, scroll: None, char_typed: None, key_pressed: None, tooltip: None, button: None, rule: None, quick_move: None, accepts: None, slot_clicks: HashMap::new(), pick_all_exclusions: std::collections::HashSet::new() }
+        Self { block, layout, draw: None, links: None, dynamic_slots: None, click: None, scroll: None, char_typed: None, key_pressed: None, tooltip: None, button: None, rule: None, quick_move: None, accepts: None, slot_clicks: HashMap::new(), pick_all_exclusions: std::collections::HashSet::new(), ghost_slots: HashMap::new() }
     }
 
     /// The same window, `draw` drawing it each frame over the panel and the slot frames and under the items (Fabric: `HandledScreen.drawBackground`).
@@ -686,6 +711,30 @@ impl ScreenHandlerType {
     /// crafting-result implementation. Native integration is under R2 validation.
     pub fn on_slot_click(mut self, slot: usize, action: SlotAction, handler: impl Fn(&mut SlotClick<'_>) + Send + Sync + 'static) -> Self {
         self.slot_clicks.insert((slot, action), Arc::new(handler));
+        self
+    }
+
+    /// The same window, `slot` acting as a ghost (filter) slot: it shows a
+    /// one-item sample of the item the player last clicked it with and never
+    /// holds a real stack. Clicking it with an item on the cursor registers
+    /// that item as the sample and consumes nothing; clicking it empty (or
+    /// right-clicking it) clears the sample. Shift-click routing reads the
+    /// stored sample like any slot content. Where the game side does not
+    /// dispatch slot clicks, a ghost slot degrades to a plain sample slot:
+    /// its slot rule still caps it at one item, and the player puts a real
+    /// item in as the sample and takes it back out — the behaviour a
+    /// hand-rolled filter slot has today.
+    pub fn ghost_slot(mut self, slot: usize) -> Self {
+        self.ghost_slots.insert(slot, None);
+        self
+    }
+
+    /// The same window, `slot` acting as a ghost (filter) slot (see
+    /// [`Self::ghost_slot`]), `handler` hearing each registration after the
+    /// helper has set the new sample: mirror it into the block entity's
+    /// data, or override `sample`, there.
+    pub fn on_ghost_slot(mut self, slot: usize, handler: impl Fn(&mut GhostSlot<'_>) + Send + Sync + 'static) -> Self {
+        self.ghost_slots.insert(slot, Some(Arc::new(handler)));
         self
     }
 
@@ -944,21 +993,60 @@ pub(crate) fn press(block: &str, pos: BlockPos, id: i32, data: &mut NbtCompound,
 }
 
 /// Asks the window's slot rule; leaves `may_place` and `max_stack` as they are if it has none.
+/// A ghost slot's `max_stack` is then capped at 1 (its `may_place` is the rule's own answer).
 pub(crate) fn slot_rules(block: &str, slot: usize, item: &str, count: u32, may_place: &mut bool, max_stack: &mut u32) {
-    if let Some(rule) = ScreenHandlerRegistry::get(block).and_then(|h| h.rule) {
+    let Some(handler) = ScreenHandlerRegistry::get(block) else { return };
+    if let Some(rule) = handler.rule {
         let mut asked = SlotRule { slot, item, count, may_place: *may_place, max_stack: *max_stack };
         rule(&mut asked);
         *may_place = asked.may_place;
         *max_stack = asked.max_stack.clamp(1, 99);
     }
+    if handler.ghost_slots.contains_key(&slot) {
+        *max_stack = (*max_stack).min(1);
+    }
 }
 
 pub(crate) fn excluded_from_pick_all(block: &str, slot: usize) -> bool {
-    ScreenHandlerRegistry::get(block).is_some_and(|handler| handler.pick_all_exclusions.contains(&slot))
+    ScreenHandlerRegistry::get(block).is_some_and(|handler| handler.pick_all_exclusions.contains(&slot) || handler.ghost_slots.contains_key(&slot))
 }
 
 pub(crate) fn slot_click(block: &str, slot: usize, action: SlotAction) -> Option<SlotClickHandler> {
-    ScreenHandlerRegistry::get(block)?.slot_clicks.get(&(slot, action)).cloned()
+    let handler = ScreenHandlerRegistry::get(block)?;
+    if let Some(explicit) = handler.slot_clicks.get(&(slot, action)) {
+        return Some(explicit.clone());
+    }
+    if action != SlotAction::Pickup {
+        return None;
+    }
+    let ghost = handler.ghost_slots.get(&slot)?.clone();
+    Some(Arc::new(move |click: &mut SlotClick<'_>| {
+        let carried = click.menu.carried();
+        let mut sample: Option<ItemSlot> = if click.button == 1 {
+            None
+        } else if click.button == 0 {
+            carried.as_ref().map(|stack| {
+                let mut one = stack.clone();
+                one.count = 1;
+                one
+            })
+        } else {
+            click.menu.stack(click.slot)
+        };
+        if let Some(on_ghost) = &ghost {
+            on_ghost(&mut GhostSlot {
+                pos: click.pos,
+                player: click.player,
+                authoritative: click.authoritative,
+                slot: click.slot,
+                button: click.button,
+                sample: &mut sample,
+                carried,
+                data: click.data,
+            });
+        }
+        click.menu.set_stack(click.slot, sample);
+    }))
 }
 
 /// Runs the window's shift-click callback; true if it handled the click.
@@ -1390,5 +1478,151 @@ mod tests {
         menu_input_closed(9, 7, &mut kept);
         assert_eq!(kept.len(), 1);
         assert!(kept[0].is_some(), "another window's close takes nothing");
+    }
+
+    /// A staged menu for the ghost-slot tests: slots plus a cursor stack.
+    #[derive(Default)]
+    struct FakeMenu {
+        slots: Vec<Option<ItemSlot>>,
+        carried: Option<ItemSlot>,
+    }
+
+    impl MenuAccess for FakeMenu {
+        fn slot_count(&self) -> usize {
+            self.slots.len()
+        }
+        fn stack(&self, slot: usize) -> Option<ItemSlot> {
+            self.slots.get(slot).cloned().flatten()
+        }
+        fn set_stack(&mut self, slot: usize, stack: Option<ItemSlot>) -> bool {
+            match self.slots.get_mut(slot) {
+                Some(held) => {
+                    *held = stack;
+                    true
+                }
+                None => false,
+            }
+        }
+        fn swap_stack(&self, _button: i32) -> Option<ItemSlot> {
+            None
+        }
+        fn set_swap_stack(&mut self, _button: i32, _stack: Option<ItemSlot>) -> bool {
+            false
+        }
+        fn carried(&self) -> Option<ItemSlot> {
+            self.carried.clone()
+        }
+        fn set_carried(&mut self, stack: Option<ItemSlot>) {
+            self.carried = stack;
+        }
+        fn same_item_and_components(&self, left: &ItemSlot, right: &ItemSlot) -> bool {
+            left.item == right.item
+        }
+        fn max_stack_count(&self, _stack: &ItemSlot) -> u32 {
+            64
+        }
+        fn move_stack(&mut self, _stack: &mut ItemSlot, _start: usize, _end: usize, _reverse: bool) -> bool {
+            false
+        }
+        fn crafting_remainder(&self, _stack: &ItemSlot) -> Option<ItemSlot> {
+            None
+        }
+        fn give_stack(&mut self, _stack: ItemSlot) {}
+        fn drop_stack(&mut self, _stack: &ItemSlot) {}
+    }
+
+    fn ghost_click(block: &str, slot: usize, button: i32, menu: &mut FakeMenu, data: &mut NbtCompound) {
+        let handler = slot_click(block, slot, SlotAction::Pickup).expect("a ghost slot synthesises a Pickup handler");
+        let player = super::super::player_api::ServerPlayer { uuid: 7, name: "ghost-tester".to_string() };
+        handler(&mut SlotClick { pos: [1, 2, 3], player: &player, authoritative: true, slot, button, action: SlotAction::Pickup, data, menu });
+    }
+
+    #[test]
+    fn a_ghost_click_registers_a_one_item_sample_and_consumes_nothing() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_filter").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0))
+                .on_ghost_slot(0, move |g| {
+                    record.lock().unwrap().push(g.sample.as_ref().map(|s| format!("{} x{}", s.item, s.count)).unwrap_or_else(|| "cleared".to_string()));
+                }),
+        );
+        let mut menu = FakeMenu { slots: vec![None], carried: Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 5)) };
+        let mut data = NbtCompound::new();
+        ghost_click("test:ghost_filter", 0, 0, &mut menu, &mut data);
+        assert_eq!(menu.stack(0), Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 1)), "the slot shows a one-item sample");
+        assert_eq!(menu.carried().map(|s| s.count), Some(5), "the cursor stack is never consumed");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["minecraft:diamond x1"], "the callback heard the registration after the sample was set");
+    }
+
+    #[test]
+    fn a_ghost_click_with_an_empty_cursor_clears_the_sample() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_clear").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0)).ghost_slot(0),
+        );
+        let mut menu = FakeMenu { slots: vec![Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 1))], carried: None };
+        let mut data = NbtCompound::new();
+        ghost_click("test:ghost_clear", 0, 0, &mut menu, &mut data);
+        assert_eq!(menu.stack(0), None);
+    }
+
+    #[test]
+    fn a_right_click_clears_a_ghost_sample_even_with_a_full_cursor() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_right").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0)).ghost_slot(0),
+        );
+        let mut menu = FakeMenu {
+            slots: vec![Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 1))],
+            carried: Some(ItemSlot::new(Identifier::parse("minecraft:emerald").unwrap(), 3)),
+        };
+        let mut data = NbtCompound::new();
+        ghost_click("test:ghost_right", 0, 1, &mut menu, &mut data);
+        assert_eq!(menu.stack(0), None);
+        assert_eq!(menu.carried().map(|s| s.count), Some(3), "the cursor stack is untouched");
+    }
+
+    #[test]
+    fn ghost_slots_cap_the_rule_at_one_and_stay_out_of_pick_all() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_rules").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0).slot(26.0, 8.0))
+                .ghost_slot(0)
+                .on_slot_rule(|r| {
+                    r.may_place = false;
+                    r.max_stack = 64;
+                }),
+        );
+        let (mut may, mut max) = (true, 64);
+        slot_rules("test:ghost_rules", 0, "minecraft:diamond", 1, &mut may, &mut max);
+        assert!(!may, "may_place is the window rule's own answer");
+        assert_eq!(max, 1, "a ghost slot is capped at one item");
+        let (mut may, mut max) = (true, 64);
+        slot_rules("test:ghost_rules", 1, "minecraft:diamond", 1, &mut may, &mut max);
+        assert_eq!(max, 64, "a plain slot keeps the rule's cap");
+        assert!(excluded_from_pick_all("test:ghost_rules", 0), "double-click collection must never harvest the sample");
+        assert!(!excluded_from_pick_all("test:ghost_rules", 1));
+        assert!(slot_click("test:ghost_rules", 0, SlotAction::Swap).is_none(), "other actions on a ghost slot stay native");
+        assert!(slot_click("test:ghost_rules", 1, SlotAction::Pickup).is_none(), "a plain slot has no click handler");
+        // With no rule at all the cap still applies and may_place is untouched.
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_no_rule").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0)).ghost_slot(0),
+        );
+        let (mut may, mut max) = (true, 64);
+        slot_rules("test:ghost_no_rule", 0, "minecraft:diamond", 1, &mut may, &mut max);
+        assert!(may && max == 1);
+    }
+
+    #[test]
+    fn an_explicit_slot_click_wins_over_the_ghost_default() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_explicit").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0))
+                .ghost_slot(0)
+                .on_slot_click(0, SlotAction::Pickup, |click| {
+                    click.menu.set_stack(click.slot, Some(ItemSlot::new(Identifier::parse("test:marker").unwrap(), 9)));
+                }),
+        );
+        let mut menu = FakeMenu { slots: vec![None], carried: Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 5)) };
+        let mut data = NbtCompound::new();
+        ghost_click("test:ghost_explicit", 0, 0, &mut menu, &mut data);
+        assert_eq!(menu.stack(0), Some(ItemSlot::new(Identifier::parse("test:marker").unwrap(), 9)), "the explicit handler ran, not the ghost default");
     }
 }

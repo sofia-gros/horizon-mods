@@ -58,7 +58,7 @@ pub use crate::pure::networking_api_v1::{self, PlayerConnection, ServerPlayConne
 pub use crate::pure::player_api::{self, CustomModelData, EffectInstance, FoodStatus, InventoryTick, ItemBreak, KeyPress, MemoryPlayerOps, OpenedItemMenu, PlayerInventoryEvents, PlayerItemBreakEvents, PlayerKeyEvents, PlayerOps, ServerPlayer, StackData, with_ops};
 pub use crate::pure::potion_api_v1::{self, PotionEffectFact, Potions};
 pub use crate::pure::screen_handler_api_v1::{
-    self, ContainerAccept, EquipmentSlotKind, LivingPreview, MenuButton, MenuAccess, NativeMenuClicked, NativeMenuClosed, NativeMenuEvents, NativeMenuInputClosed, SceneBlock, SceneEntity, SceneView, SlotAction, SlotClick, SlotSource, QuickMove, ScreenCanvas, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout, ScreenLayoutContext, ScreenScroll, ScreenTooltip, SlotRule,
+    self, ContainerAccept, EquipmentSlotKind, GhostSlot, LivingPreview, MenuButton, MenuAccess, NativeMenuClicked, NativeMenuClosed, NativeMenuEvents, NativeMenuInputClosed, SceneBlock, SceneEntity, SceneView, SlotAction, SlotClick, SlotSource, QuickMove, ScreenCanvas, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout, ScreenLayoutContext, ScreenScroll, ScreenTooltip, SlotRule,
 };
 pub use crate::pure::hud_api_v1::{self, HudDraw, HudEffect, HudEquipment, HudRegistry};
 pub use crate::pure::trade_offer_helper::{self, TradeOfferHelper, TradeOffer, TradeOfferFactory, TradeOfferContext, TradeRandom, TradeWorld};
