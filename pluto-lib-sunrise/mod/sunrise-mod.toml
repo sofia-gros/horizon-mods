@@ -1019,15 +1019,17 @@ bindings = [
 ]
 
 # The level query for a stack's destroy speed returns the table answer
-# itself; the same evaluation rides its return, so a query and the dig
-# agree.
+# itself; the same evaluation answers at the head when a tool component
+# speaks, and otherwise lets the body compute the table answer, so a
+# query and the dig agree. (HEAD, not RETURN: the body's first line
+# exits through `?`, which a RETURN cannot cover.)
 [[native.mixin]]
 id = "speed-query"
 target = "sunrise_client::game::native_entity_refs::Game<'_>::level_block_break_speed"
-kind = "RETURN"
+kind = "HEAD"
+cancellable = true
 helper = "src/speed-query.rs"
 bindings = [
-  { name = "value", ty = "Option<f32>", value = "$value" },
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "level", ty = "LevelRef", value = "level" },
   { name = "pos", ty = "[i32; 3]", value = "pos" },
@@ -1055,14 +1057,17 @@ bindings = [
 ]
 
 # The context-free correct-tool-for-drops query returns the table answer
-# itself; the same evaluation rides its return.
+# itself; the same evaluation answers at the head when a tool component
+# speaks, and otherwise lets the body compute the table answer. (HEAD,
+# not RETURN: the body's first line exits through `?`, which a RETURN
+# cannot cover.)
 [[native.mixin]]
 id = "drops-query"
 target = "sunrise_client::game::native_block_tables::BlockTables<'_>::block_state_correct_tool_for_drops"
-kind = "RETURN"
+kind = "HEAD"
+cancellable = true
 helper = "src/drops-query.rs"
 bindings = [
-  { name = "value", ty = "Option<bool>", value = "$value" },
   { name = "tables", ty = "&BlockTables<'_>", value = "&*self" },
   { name = "stack", ty = "&ItemStack", value = "stack" },
   { name = "state", ty = "sunrise_world::registry::BlockStateId", value = "state" },
