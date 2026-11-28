@@ -384,6 +384,92 @@ fn an_unpowered_extraction_pipe_pulls_nothing() {
 }
 
 #[test]
+fn an_extraction_pipe_facing_its_own_run_pulls_from_the_chest_below() {
+    let (extraction, pipe, dest, below) = ([1, 64, 0], [2, 64, 0], [3, 64, 0], [1, 63, 0]);
+    let mut sim = SimOps::default();
+    sim.add_item_pipe(extraction, "pipes:extraction_pipe[facing=east]");
+    sim.add_item_pipe(pipe, "pipes:item_pipe");
+    sim.add_chest(dest, "minecraft:chest", vec![None]);
+    sim.add_chest(below, "minecraft:chest", vec![Some(stack("minecraft:cobblestone", 4))]);
+    sim.power_item(extraction, true);
+    for _ in 0..80 {
+        sim.tick_item(extraction, item_pipe::Kind::Extraction);
+        sim.tick_item(pipe, item_pipe::Kind::Transport);
+    }
+    assert_eq!(sim.item_total(below, "minecraft:cobblestone"), 0, "the chest below is drained even though the pipe faces along its own run");
+    assert_eq!(sim.item_total(dest, "minecraft:cobblestone"), 4, "and everything arrived at the end of the run");
+}
+
+#[test]
+fn an_extraction_pipe_facing_its_own_run_pulls_from_a_chest_on_its_side() {
+    let (extraction, pipe, dest, north) = ([1, 64, 0], [2, 64, 0], [3, 64, 0], [1, 64, -1]);
+    let mut sim = SimOps::default();
+    sim.add_item_pipe(extraction, "pipes:extraction_pipe[facing=east]");
+    sim.add_item_pipe(pipe, "pipes:item_pipe");
+    sim.add_chest(dest, "minecraft:chest", vec![None]);
+    sim.add_chest(north, "minecraft:chest", vec![Some(stack("minecraft:iron_ore", 4))]);
+    sim.power_item(extraction, true);
+    for _ in 0..80 {
+        sim.tick_item(extraction, item_pipe::Kind::Extraction);
+        sim.tick_item(pipe, item_pipe::Kind::Transport);
+    }
+    assert_eq!(sim.item_total(north, "minecraft:iron_ore"), 0, "the chest on the side is drained even though the pipe faces along its own run");
+    assert_eq!(sim.item_total(dest, "minecraft:iron_ore"), 4, "and everything arrived at the end of the run");
+}
+
+#[test]
+fn an_extraction_pipe_still_prefers_the_container_it_faces() {
+    let (extraction, faced, below, dest) = ([1, 64, 0], [0, 64, 0], [1, 63, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(faced, "minecraft:chest", vec![Some(stack("minecraft:iron_ore", 3))]);
+    sim.add_item_pipe(extraction, "pipes:extraction_pipe[facing=west]");
+    sim.add_chest(below, "minecraft:chest", vec![Some(stack("minecraft:gold_ore", 2))]);
+    sim.add_chest(dest, "minecraft:chest", vec![None]);
+    sim.power_item(extraction, true);
+    for _ in 0..60 {
+        sim.tick_item(extraction, item_pipe::Kind::Extraction);
+    }
+    assert_eq!(sim.item_total(faced, "minecraft:iron_ore"), 0, "the faced chest is drained first");
+    assert_eq!(sim.item_total(dest, "minecraft:iron_ore"), 3, "and its contents arrived");
+    assert_eq!(sim.item_total(below, "minecraft:gold_ore"), 2, "the chest below is untouched while the faced side has a container");
+}
+
+#[test]
+fn an_extraction_pipe_facing_a_plain_block_pulls_from_the_chest_below() {
+    let (extraction, dest, below, north) = ([1, 64, 0], [2, 64, 0], [1, 63, 0], [1, 64, -1]);
+    let mut sim = SimOps::default();
+    sim.states.insert(north, "minecraft:stone".to_owned());
+    sim.add_item_pipe(extraction, "pipes:extraction_pipe[facing=north]");
+    sim.add_chest(dest, "minecraft:chest", vec![None]);
+    sim.add_chest(below, "minecraft:chest", vec![Some(stack("minecraft:cobblestone", 4))]);
+    sim.power_item(extraction, true);
+    for _ in 0..60 {
+        sim.tick_item(extraction, item_pipe::Kind::Extraction);
+    }
+    assert_eq!(sim.item_total(below, "minecraft:cobblestone"), 0, "with no container faced, the scan finds the chest below");
+    assert_eq!(sim.item_total(dest, "minecraft:cobblestone"), 4, "and everything arrived");
+}
+
+#[test]
+fn a_fluid_extraction_pipe_facing_its_own_run_draws_from_the_tank_below() {
+    let (extraction, pipe, dest, below) = ([1, 64, 0], [2, 64, 0], [3, 64, 0], [1, 63, 0]);
+    let mut sim = SimOps::default();
+    sim.add_fluid_pipe(extraction, "pipes:fluid_extraction_pipe[facing=east]");
+    sim.add_fluid_pipe(pipe, "pipes:fluid_pipe");
+    sim.add_tank(dest, "tconstruct:seared_ingot_tank", None, 4000);
+    sim.add_tank(below, "tconstruct:seared_ingot_tank", Some(fluid("minecraft:water", 500)), 4000);
+    sim.power_fluid(extraction, true);
+    for _ in 0..60 {
+        sim.tick_fluid(extraction, fluid_pipe::Kind::Extraction);
+        sim.tick_fluid(pipe, fluid_pipe::Kind::Transport);
+    }
+    let total = sim.fluid_amount(extraction) + sim.fluid_amount(pipe) + sim.fluid_amount(dest) + sim.fluid_amount(below);
+    assert_eq!(total, 500, "fluid is only ever moved, never created or lost");
+    assert_eq!(sim.fluid_amount(below), 0, "the tank below is drained even though the pipe faces along its own run");
+    assert!(sim.fluid_amount(dest) >= 250, "most of it reached the far tank, the rest is still in the pipes: {}", sim.fluid_amount(dest));
+}
+
+#[test]
 fn a_junction_alternates_its_exits_and_never_sends_a_stack_back() {
     let (centre, north, south) = ([1, 64, 0], [1, 64, -1], [1, 64, 1]);
     let mut sim = SimOps::default();

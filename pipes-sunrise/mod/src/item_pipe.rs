@@ -197,9 +197,22 @@ fn deliver(world: &mut dyn ItemWorld, transit: &mut Transit) -> Delivery {
     }
 }
 
+/// The slots of the container beside the pipe on `side`, when that container is one the
+/// pipe may take from. A pipe neighbour lists its inbox slots, but nothing may ever be
+/// taken out of a pipe, so a side holding a pipe is no source at all — without this, an
+/// extraction pipe facing along its own run would settle on the faced pipe as its source,
+/// fail to take anything from it, and never look at the other sides.
+fn source_slots(world: &mut dyn ItemWorld, side: Direction) -> Option<Vec<NeighbourSlot>> {
+    if target(world, side) != Target::Container {
+        return None;
+    }
+    world.slots_at(side)
+}
+
 /// The extraction step: while powered, one item every [`EXTRACT_PERIOD`] ticks out of the
-/// container it faces — or, when the faced side has none, the first neighbouring container
-/// in `Direction::ALL` order — taken only from a slot the neighbour lists as takeable.
+/// container it faces — or, when the faced side has none it can take from, the first
+/// neighbouring container in `Direction::ALL` order — taken only from a slot the neighbour
+/// lists as takeable.
 fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direction) {
     if !state.powered {
         state.clock = 0;
@@ -213,19 +226,19 @@ fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direct
     if state.transit.len() >= MAX_TRANSIT {
         return;
     }
-    // The pull source: the container the pipe faces when there is one. When the
-    // faced side has no container — the pipe was placed beside or below the
-    // chest it should drain — the first other side in `Direction::ALL` order
-    // that has one becomes the source: attachment, not the placement click,
-    // decides what the pipe drains.
+    // The pull source: the container the pipe faces when there is one it can
+    // take from. When the faced side has none — the pipe was placed beside or
+    // below the chest it should drain, or it faces along its own run — the
+    // first other side in `Direction::ALL` order that has one becomes the
+    // source: attachment, not the placement click, decides what the pipe drains.
     let mut source = facing;
-    let mut slots = world.slots_at(facing);
+    let mut slots = source_slots(world, facing);
     if slots.is_none() {
         for side in Direction::ALL {
             if side == facing {
                 continue;
             }
-            if let Some(found) = world.slots_at(side) {
+            if let Some(found) = source_slots(world, side) {
                 source = side;
                 slots = Some(found);
                 break;

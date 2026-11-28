@@ -61,10 +61,23 @@ fn sized(stack: &FluidStack, amount: u32) -> FluidStack {
     FluidStack { fluid: stack.fluid.clone(), amount, tag: stack.tag.clone() }
 }
 
+/// The tanks of the block beside the pipe on `side`, when that block is one an extraction
+/// pipe may draw from. A fluid pipe's own tank is no draw source: what a sibling pipe
+/// holds is already moved by the run's levelling, and an extraction pipe facing along its
+/// run would otherwise settle on the faced pipe — drawing the run backwards, or, while
+/// that pipe stands empty, never looking at the other sides at all.
+fn source_tanks(world: &mut dyn FluidWorld, side: Direction) -> Option<Vec<NeighbourTank>> {
+    if world.block_at(side).is_some_and(|block| is_fluid_pipe(&block)) {
+        return None;
+    }
+    world.tanks_at(side)
+}
+
 /// The extraction step: while powered, draw from the tank the pipe faces into its own tank,
 /// never mixing fluids. Returns the tank's new contents and the side drawn from — the side
-/// distribution must not push straight back into. When the faced side has no tank, the first
-/// other side in `Direction::ALL` order that has one is drawn from instead.
+/// distribution must not push straight back into. When the faced side has no tank it may
+/// draw from, the first other side in `Direction::ALL` order that has one is drawn from
+/// instead.
 fn extract_step(state: &FlowState, kind: Kind, facing: Direction, held: Option<FluidStack>, world: &mut dyn FluidWorld) -> (Option<FluidStack>, Direction) {
     if kind != Kind::Extraction || !state.powered {
         return (held, facing);
@@ -73,17 +86,17 @@ fn extract_step(state: &FlowState, kind: Kind, facing: Direction, held: Option<F
     if room == 0 {
         return (held, facing);
     }
-    // The draw source: the tank the pipe faces when there is one; otherwise
-    // the first other side in `Direction::ALL` order that has one, so a pipe
-    // placed beside or below a tank still draws from it.
+    // The draw source: the tank the pipe faces when there is one it may draw
+    // from; otherwise the first other side in `Direction::ALL` order that has
+    // one, so a pipe placed beside or below a tank still draws from it.
     let mut source = facing;
-    let mut tanks = world.tanks_at(facing);
+    let mut tanks = source_tanks(world, facing);
     if tanks.is_none() {
         for side in Direction::ALL {
             if side == facing {
                 continue;
             }
-            if let Some(found) = world.tanks_at(side) {
+            if let Some(found) = source_tanks(world, side) {
                 source = side;
                 tanks = Some(found);
                 break;
