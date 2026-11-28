@@ -940,6 +940,18 @@ static LAST_DIG_FACE: std::sync::Mutex<std::collections::BTreeMap<u128, block_ap
 /// change is what is reported, and the first sight of a block entity counts as one.
 static LAST_SIGNAL: std::sync::Mutex<std::collections::BTreeMap<(String, [i32; 3]), u8>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Whether the redstone strength reaching the block entity at `pos` in `dimension` changed since it was last
+/// reported, recording the new strength: the first sight of a block entity counts as a change, so a hook can
+/// settle its state, and a poisoned record reports the change rather than swallowing it.
+pub(crate) fn signal_changed(dimension: String, pos: [i32; 3], strength: u8) -> bool {
+    let key = (dimension, pos);
+    match LAST_SIGNAL.lock() {
+        Ok(mut last) if last.get(&key) != Some(&strength) => { last.insert(key, strength); true }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
 /// The acting player, their dimension and main-hand stack, and the block at `pos`, as the block break events report them.
 fn adventure_place_entries(stack: &ItemStack) -> Vec<String> {
     let Some(tag) = component_tag(stack, "minecraft:can_place_on") else { return Vec::new() };

@@ -337,16 +337,36 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
     }
 
     fn block_entity_tick(&self, event: &mut mod_api::BlockEntityTickEvent<'_>) {
+        // The signal watch reads the level through the host, which the scope lends only between
+        // view loans: first learn where the entity lives and what it is (the pure dispatches
+        // resolve by the entity's type id, as the view names it).
+        let mut located = None;
+        event.subject.with_view(|view| {
+            located = Some((view.position(), view.level(), view.id().to_owned()));
+        });
+        let Some((pos, level, entity_id)) = located else { return };
+        // The signal reaching the block, for a type that hears it change: only a change is
+        // reported (the first sight of a block entity counts as one, so a hook can settle its
+        // state). A level that cannot be read reports nothing.
+        let signal = block_entity_api_v1::block_of(&entity_id).as_deref().is_some_and(block_entity_api_v1::has_signal_hook)
+            .then(|| {
+                let host = event.subject.host();
+                let dimension = host.dimension().to_owned();
+                let strength = level.best_neighbor_signal(host, pos)?.clamp(0, 15) as u8;
+                crate::hooks::signal_changed(dimension, pos, strength).then_some(strength)
+            })
+            .flatten();
         event.subject.with_view(|mut view| {
             let snapshot = Snapshot {
                 pos: view.position(),
                 data: crate::hooks::compound_from_tag(view.nbt()),
                 items: (0..view.item_slots()).map(|slot| view.item_slot(slot as u32).and_then(|stack| stack.to_owned()).and_then(|stack| crate::hooks::slot_of(&stack))).collect(),
             };
-            // The pure tick resolves by the entity's type id, as the view names it.
-            let entity_id = view.id().to_owned();
             let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
-            if block_entity_api_v1::tick(&entity_id, snapshot.pos, &mut data, &mut items) {
+            // The signal settles before the tick runs, so the ticker sees the state it leaves.
+            let signalled = signal.is_some_and(|strength| block_entity_api_v1::signal(&entity_id, snapshot.pos, &mut data, &mut items, strength));
+            let ticked = block_entity_api_v1::tick(&entity_id, snapshot.pos, &mut data, &mut items);
+            if signalled || ticked {
                 snapshot.commit(&mut view, &data, &items);
             }
         });
