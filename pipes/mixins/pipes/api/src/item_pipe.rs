@@ -147,10 +147,22 @@ fn target(world: &mut dyn ItemWorld, side: Direction) -> Target {
 /// Picks the next exit for a stack that entered through `from`: a face that is not `from` (and
 /// not `avoid`) and reaches a pipe or a container, alternating by the round-robin cursor.
 fn choose_exit(state: &mut PipeState, world: &mut dyn ItemWorld, from: Direction, avoid: Option<Direction>) -> Option<Direction> {
+    choose_exit_with(state, world, from, avoid, &|_| true)
+}
+
+/// [`choose_exit`] with a say over each candidate face: a face `pass` refuses is not an exit
+/// for this stack (the filter pipe's per-face modes ride on this; see `crate::filter_pipe`).
+pub(crate) fn choose_exit_with(
+    state: &mut PipeState,
+    world: &mut dyn ItemWorld,
+    from: Direction,
+    avoid: Option<Direction>,
+    pass: &dyn Fn(Direction) -> bool,
+) -> Option<Direction> {
     let start = state.cursor.rem_euclid(6) as usize;
     for step in 0..6 {
         let face = Direction::ALL[(start + step) % 6];
-        if face == from || Some(face) == avoid {
+        if face == from || Some(face) == avoid || !pass(face) {
             continue;
         }
         if target(world, face) != Target::None {
@@ -249,6 +261,65 @@ pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mu
                     state.transit[index].to = next;
                     state.transit[index].ticks = 1;
                 } else if to != from && target(world, from) != Target::None {
+                    state.transit[index].to = from;
+                    state.transit[index].ticks = 1;
+                } else {
+                    state.transit[index].ticks = RETRY_TICKS;
+                }
+                index += 1;
+            }
+        }
+    }
+}
+
+/// One tick of a pipe whose faces judge the stacks crossing them (the filter pipe): `cross`
+/// answers, for a face of this pipe and a stack, whether the stack may cross that face — in
+/// through the entry face or out through an exit face, the same answer both ways. A stack
+/// whose entry face refuses it waits in its inbox slot; a stack with no permitted exit waits
+/// too, and one whose exit refuses it mid-ride is re-routed to a permitted exit, bounced back
+/// through its entry face when that face permits it, or held for a retry — never dropped or
+/// voided, exactly as in [`tick`].
+pub(crate) fn tick_filtered(
+    state: &mut PipeState,
+    items: &mut Vec<Option<ItemSlot>>,
+    world: &mut dyn ItemWorld,
+    cross: &dyn Fn(Direction, &ItemSlot) -> bool,
+) {
+    for face in Direction::ALL {
+        if state.transit.len() >= MAX_TRANSIT {
+            break;
+        }
+        let Some(held) = items.get_mut(face_index(face)) else { continue };
+        let Some(stack) = held.take() else { continue };
+        if !cross(face, &stack) {
+            *held = Some(stack);
+            continue;
+        }
+        match choose_exit_with(state, world, face, None, &|exit| cross(exit, &stack)) {
+            Some(to) => state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0 }),
+            None => *held = Some(stack),
+        }
+    }
+    let mut index = 0;
+    while index < state.transit.len() {
+        if state.transit[index].ticks > 0 {
+            state.transit[index].ticks -= 1;
+            index += 1;
+            continue;
+        }
+        match deliver(world, &mut state.transit[index]) {
+            Delivery::Done => {
+                state.transit.remove(index);
+            }
+            Delivery::Progress => index += 1,
+            Delivery::Failed => {
+                let (from, to) = (state.transit[index].from, state.transit[index].to);
+                state.transit[index].retries += 1;
+                let stack = state.transit[index].stack.clone();
+                if let Some(next) = choose_exit_with(state, world, from, Some(to), &|exit| cross(exit, &stack)) {
+                    state.transit[index].to = next;
+                    state.transit[index].ticks = 1;
+                } else if to != from && cross(from, &stack) && target(world, from) != Target::None {
                     state.transit[index].to = from;
                     state.transit[index].ticks = 1;
                 } else {

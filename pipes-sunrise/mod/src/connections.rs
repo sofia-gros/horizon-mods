@@ -6,7 +6,7 @@
 //! tanks, and the Tinkers' Construct machines a pipe run is built against. The transport
 //! itself does not trust this list — the tickers probe the live neighbour reach — so a block
 //! missing here only ever costs the arm in the picture, never the transport.
-use crate::common::{EXTRACTION_PIPE, FLUID_EXTRACTION_PIPE, FLUID_PIPE, ITEM_PIPE, NAMESPACE};
+use crate::common::{EXTRACTION_PIPE, FILTER_PIPE, FLUID_EXTRACTION_PIPE, FLUID_PIPE, ITEM_PIPE, NAMESPACE};
 use pluto_lib::{BlockBehavior, BlockBehaviors, BlockPos, BlockState, BlockView, Direction, Identifier, Placement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub fn connectable(family: Family, state: &BlockState) -> bool {
     let block = &state.block;
     match block.namespace() {
         NAMESPACE => match family {
-            Family::Items => block.path() == ITEM_PIPE || block.path() == EXTRACTION_PIPE,
+            Family::Items => block.path() == ITEM_PIPE || block.path() == EXTRACTION_PIPE || block.path() == FILTER_PIPE,
             Family::Fluids => block.path() == FLUID_PIPE || block.path() == FLUID_EXTRACTION_PIPE,
         },
         "minecraft" => match family {
@@ -83,6 +83,7 @@ pub fn register() {
     for (name, family, extraction) in [
         (ITEM_PIPE, Family::Items, false),
         (EXTRACTION_PIPE, Family::Items, true),
+        (FILTER_PIPE, Family::Items, false),
         (FLUID_PIPE, Family::Fluids, false),
         (FLUID_EXTRACTION_PIPE, Family::Fluids, true),
     ] {

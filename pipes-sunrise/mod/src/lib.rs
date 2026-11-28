@@ -5,7 +5,7 @@
 //! PlutoLib, exactly as Tinkers' Construct itself does.
 //!
 //! Entry point, and how it differs from the Horizon edition of this crate: there, the root
-//! exposes `pub fn hooks() -> pluto_lib::ModHooks`, whose body runs the five `register()`
+//! exposes `pub fn hooks() -> pluto_lib::ModHooks`, whose body runs the `register()`
 //! calls below and returns `pluto_lib::no_hooks()`. On Sunrise the loader's entry is the one
 //! marked `impl mod_api::Hooks` at the crate root — the `#[mod_api::sunrise_mod]` macro
 //! generates the `hooks()` factory, and a hand-written factory must not be supplied (Sunrise
@@ -18,6 +18,7 @@
 mod common;
 mod creative;
 mod connections;
+mod filter_pipe;
 mod fluid_pipe;
 mod item_pipe;
 mod render;
@@ -42,6 +43,7 @@ impl mod_api::Hooks for Mod {
         creative::register();
         item_pipe::register();
         fluid_pipe::register();
+        filter_pipe::register();
         connections::register();
         render::register();
     }

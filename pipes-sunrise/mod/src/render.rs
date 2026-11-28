@@ -13,7 +13,7 @@
 //! exit face. A stack whose delivery was refused starts a new leg in the core's own
 //! bookkeeping (its `ticks` reset, its exit possibly changed), so it is drawn starting a
 //! new leg too — the picture follows the state, never the other way round.
-use crate::common::{EXTRACTION_PIPE, FLUID_EXTRACTION_PIPE, FLUID_PIPE, ITEM_PIPE, NAMESPACE};
+use crate::common::{EXTRACTION_PIPE, FILTER_PIPE, FLUID_EXTRACTION_PIPE, FLUID_PIPE, ITEM_PIPE, NAMESPACE};
 use crate::item_pipe::{PipeState, Transit, TRAVEL_TICKS};
 use pluto_lib::{
     BlockEntityCanvas, BlockEntityRender, BlockEntityRendererRegistry, Direction, FluidStack, Identifier,
@@ -125,7 +125,7 @@ pub(crate) fn render_fluid_pipe(render: &mut BlockEntityRender<'_>) {
 }
 
 pub fn register() {
-    for name in [ITEM_PIPE, EXTRACTION_PIPE] {
+    for name in [ITEM_PIPE, EXTRACTION_PIPE, FILTER_PIPE] {
         BlockEntityRendererRegistry::register(
             Identifier::new(NAMESPACE, name).expect("valid pipe id"),
             render_item_pipe,

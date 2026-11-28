@@ -1,0 +1,313 @@
+//! The filter pipe: an item pipe with a gate. A stack riding the run may cross a face of the
+//! filter pipe only when that face's mode lets it: a face can apply the pipe's filter list,
+//! pass everything, or pass nothing, and the list itself is a whitelist or a blacklist. The
+//! list is registered in the pipe's own window — right-click the pipe, put one of an item in
+//! a filter slot as its sample, and click the face squares to set how each side treats it —
+//! in the style of the classic conduit filters. Items only; fluids have no filter pipe.
+//!
+//! How the state is kept: the samples are real stacks in the block entity's own slots (the
+//! slot rule caps each at one, so a sample is a registration, not storage), and the modes
+//! live in the saved data beside the transit state, so a configured pipe survives save/load
+//! exactly as it was. Routing reads both through [`FilterState`]: the transfer rule refuses a
+//! refused stack at the entry face, and the ticker's filtered routing
+//! (`item_pipe::tick_filtered`) holds or re-routes whatever the faces refuse later.
+//!
+//! Ghost-slot seam: the samples ride real slots because the bridge's ghost-slot click
+//! dispatch is still being wired (PlutoLib audit D7). When the pure ghost/filter-slot
+//! helper lands, only this file's window registration changes — the samples move from slots
+//! to saved data, and [`FilterState`], the modes and the routing stay exactly as they are.
+use crate::common::{face_index, FILTER_PIPE, NAMESPACE};
+use crate::item_pipe::{tick_filtered, Around, PipeState};
+use pluto_lib::{
+    BlockEntityTick, BlockEntityType, BlockEntityTypeRegistry, Direction, Identifier, ItemSlot, MenuButton,
+    Nbt, NbtCompound, NbtCompoundExt, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout,
+    SidedAccess, SlotRule, TransferMode,
+};
+
+/// The block entity's first filter slot; the six before it are the per-face inbox slots of
+/// every item pipe, and the ones after the filter slots are spares the window hides.
+pub const FILTER_FIRST: usize = 6;
+/// How many samples the window registers (a 3x3 grid).
+pub const FILTER_SLOTS: usize = 9;
+/// The block entity's slot count: 6 inbox + 9 filter + 3 spare, matching the menu below.
+pub const SLOT_COUNT: usize = 18;
+/// The menu the game opens for the filter pipe: a vanilla 18-slot container window.
+const MENU: &str = "minecraft:generic_9x2";
+/// The window's button id for the whitelist/blacklist toggle (the faces are 0..6).
+const LIST_BUTTON: i32 = 6;
+
+/// What one face of the filter pipe does with a stack that would cross it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceMode {
+    /// The filter list decides (the whitelist/blacklist below).
+    Filter,
+    /// Everything crosses, listed or not.
+    Open,
+    /// Nothing crosses.
+    Closed,
+}
+
+impl FaceMode {
+    fn code(self) -> i32 {
+        match self {
+            FaceMode::Filter => 0,
+            FaceMode::Open => 1,
+            FaceMode::Closed => 2,
+        }
+    }
+
+    fn from_code(code: i32) -> Self {
+        match code {
+            1 => FaceMode::Open,
+            2 => FaceMode::Closed,
+            _ => FaceMode::Filter,
+        }
+    }
+
+    /// The next mode a click on the face's square cycles to.
+    fn next(self) -> Self {
+        match self {
+            FaceMode::Filter => FaceMode::Open,
+            FaceMode::Open => FaceMode::Closed,
+            FaceMode::Closed => FaceMode::Filter,
+        }
+    }
+}
+
+/// Whether the filter list names what may pass or what may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListMode {
+    /// Only listed items pass a filtering face.
+    Whitelist,
+    /// Listed items are refused at a filtering face; everything else passes.
+    Blacklist,
+}
+
+/// The filter pipe's gate: the six face modes, the list mode, and the registered items.
+/// The modes live in the block entity's saved data; the items are read from the filter
+/// slots, so a state is assembled wherever the two are at hand (a tick, a transfer rule, a
+/// menu button) and only the modes are ever written back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterState {
+    pub faces: [FaceMode; 6],
+    pub list: ListMode,
+    pub samples: Vec<Identifier>,
+}
+
+impl Default for FilterState {
+    fn default() -> Self {
+        FilterState { faces: [FaceMode::Filter; 6], list: ListMode::Whitelist, samples: Vec::new() }
+    }
+}
+
+impl FilterState {
+    /// The gate as the saved data and the block entity's slots currently say it is.
+    pub fn load(data: &NbtCompound, items: &[Option<ItemSlot>]) -> Self {
+        let mut state = FilterState::load_modes(data);
+        state.samples = items
+            .iter()
+            .skip(FILTER_FIRST)
+            .take(FILTER_SLOTS)
+            .filter_map(|slot| slot.as_ref().map(|stack| stack.item.clone()))
+            .collect();
+        state
+    }
+
+    /// Only the modes, for the places that judge or change them without the slots at hand.
+    pub fn load_modes(data: &NbtCompound) -> Self {
+        let mut state = FilterState::default();
+        if let Some(Nbt::IntArray(codes)) = data.get("filter_faces") {
+            for (face, code) in state.faces.iter_mut().zip(codes.iter()) {
+                *face = FaceMode::from_code(*code);
+            }
+        }
+        if data.get_int("filter_list", 0) != 0 {
+            state.list = ListMode::Blacklist;
+        }
+        state
+    }
+
+    /// Writes the modes back to the saved data (the samples live in the slots, not here).
+    pub fn save_modes(&self, data: &mut NbtCompound) {
+        let codes = self.faces.iter().map(|mode| mode.code()).collect();
+        data.insert("filter_faces".to_owned(), Nbt::IntArray(codes));
+        data.insert("filter_list".to_owned(), Nbt::Int(i32::from(self.list == ListMode::Blacklist)));
+    }
+
+    pub fn face_mode(&self, face: Direction) -> FaceMode {
+        self.faces[face_index(face)]
+    }
+
+    /// Whether `stack` may cross `face` of this pipe, in either direction: the entry face
+    /// and the exit face are judged by the same rule, which is what the window's one square
+    /// per face promises.
+    pub fn allows(&self, face: Direction, stack: &ItemSlot) -> bool {
+        match self.face_mode(face) {
+            FaceMode::Open => true,
+            FaceMode::Closed => false,
+            FaceMode::Filter => {
+                let listed = self.samples.iter().any(|item| *item == stack.item);
+                match self.list {
+                    ListMode::Whitelist => listed,
+                    ListMode::Blacklist => !listed,
+                }
+            }
+        }
+    }
+
+    /// Cycles one face's mode (a click on its square in the window).
+    pub fn cycle_face(&mut self, face: Direction) {
+        let index = face_index(face);
+        self.faces[index] = self.faces[index].next();
+    }
+
+    /// Swaps the list between whitelist and blacklist (the window's list button).
+    pub fn toggle_list(&mut self) {
+        self.list = match self.list {
+            ListMode::Whitelist => ListMode::Blacklist,
+            ListMode::Blacklist => ListMode::Whitelist,
+        };
+    }
+}
+
+/// The window's square for a face, in GUI pixels from the window's top left: two columns of
+/// three on the window's left side, in `Direction::ALL` order (down, up, north, south, west,
+/// east). The draw and the click share these, so what is drawn is what is pressed.
+fn face_rect(face: Direction) -> [f32; 4] {
+    let index = face_index(face) as f32;
+    [8.0 + (index % 2.0) * 18.0, 17.0 + (index / 2.0).floor() * 18.0, 16.0, 16.0]
+}
+
+/// The window's whitelist/blacklist button, on the right of the filter grid.
+const LIST_RECT: [f32; 4] = [124.0, 17.0, 44.0, 16.0];
+
+fn inside(at: [f32; 2], rect: [f32; 4]) -> bool {
+    at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3]
+}
+
+/// The window's layout: the six inbox slots and the three spares are hidden (they are not
+/// the window's business), the nine filter slots sit in a 3x3 grid in the middle, and the
+/// player's inventory is at vanilla's place below.
+fn layout() -> ScreenLayout {
+    let mut layout = ScreenLayout::new(176.0, 166.0);
+    for _ in 0..FILTER_FIRST {
+        layout = layout.hidden_slot();
+    }
+    for slot in 0..FILTER_SLOTS {
+        layout = layout.slot(62.0 + (slot % 3) as f32 * 18.0, 17.0 + (slot / 3) as f32 * 18.0);
+    }
+    for _ in 0..SLOT_COUNT - FILTER_FIRST - FILTER_SLOTS {
+        layout = layout.hidden_slot();
+    }
+    layout
+}
+
+/// Draws the gate's current state: one square per face, coloured by its mode (blue applies
+/// the list, green passes everything, red passes nothing) with the face's initial, the mode's
+/// initial under it, and the list button naming the list's kind. The modes arrive through
+/// the menu's data slots, which the ticker mirrors from the saved data every tick.
+fn draw(draw: &mut ScreenDraw<'_>) {
+    let mode = |index: usize| FaceMode::from_code(draw.data.get(index).copied().unwrap_or(0));
+    for face in Direction::ALL {
+        let rect = face_rect(face);
+        let colour = match mode(face_index(face)) {
+            FaceMode::Filter => 0xFF2F5D8A,
+            FaceMode::Open => 0xFF3F7A3F,
+            FaceMode::Closed => 0xFF8A2F2F,
+        };
+        draw.canvas.fill(rect, colour);
+        draw.canvas.text(&face.name()[..1].to_uppercase(), [rect[0] + 5.0, rect[1] + 1.0], 0xFFFFFF, false);
+        let initial = match mode(face_index(face)) {
+            FaceMode::Filter => "F",
+            FaceMode::Open => "O",
+            FaceMode::Closed => "X",
+        };
+        draw.canvas.text(initial, [rect[0] + 5.0, rect[1] + 9.0], 0xFFFFFF, false);
+    }
+    draw.canvas.fill(LIST_RECT, 0xFF404040);
+    let list = if draw.data.get(LIST_BUTTON as usize).copied().unwrap_or(0) != 0 { "Black" } else { "White" };
+    draw.canvas.text(list, [LIST_RECT[0] + 4.0, LIST_RECT[1] + 4.0], 0xFFFFFF, false);
+    draw.canvas.text("F filter  O open  X shut", [8.0, 74.0], 0x404040, false);
+}
+
+/// Answers which of the window's own controls a press over no slot is on: a face square is
+/// that face's button, the list button is its own, and anything else is the game's.
+fn click(click: &ScreenClick<'_>) -> Option<i32> {
+    if click.right {
+        return None;
+    }
+    for face in Direction::ALL {
+        if inside(click.at, face_rect(face)) {
+            return Some(face_index(face) as i32);
+        }
+    }
+    if inside(click.at, LIST_RECT) {
+        return Some(LIST_BUTTON);
+    }
+    None
+}
+
+/// A window button was pressed on the server: a face square cycles that face's mode, the
+/// list button swaps the list's kind. The saved data is the authority; the menu data slot
+/// is set too, so the pressing window redraws at once.
+fn on_button(button: &mut MenuButton<'_>) {
+    let mut state = FilterState::load_modes(button.data);
+    if (0..6).contains(&button.id) {
+        let face = Direction::ALL[button.id as usize];
+        state.cycle_face(face);
+        state.save_modes(button.data);
+        button.set_data(button.id as usize, state.face_mode(face).code());
+    } else if button.id == LIST_BUTTON {
+        state.toggle_list();
+        state.save_modes(button.data);
+        button.set_data(LIST_BUTTON as usize, i32::from(state.list == ListMode::Blacklist));
+    }
+}
+
+pub(crate) fn tick_pipe(ctx: &mut BlockEntityTick<'_>) {
+    let mut state = PipeState::load(ctx.data);
+    let filter = FilterState::load(ctx.data, ctx.items);
+    // The open window reads the modes from the menu's data slots; mirror them every tick
+    // so a window opened after the modes were set shows them as they are.
+    for face in Direction::ALL {
+        ctx.set_menu_data(face_index(face), filter.face_mode(face).code());
+    }
+    ctx.set_menu_data(LIST_BUTTON as usize, i32::from(filter.list == ListMode::Blacklist));
+    let mut world = Around { pos: ctx.pos };
+    tick_filtered(&mut state, ctx.items, &mut world, &|face, stack| filter.allows(face, stack));
+    state.save(ctx.data);
+}
+
+pub fn register() {
+    let block = Identifier::new(NAMESPACE, FILTER_PIPE).expect("valid pipe id");
+    BlockEntityTypeRegistry::register(
+        BlockEntityType::new(block.clone())
+            .item_slots(SLOT_COUNT as u32)
+            .menu(MENU)
+            // Clients are sent the saved data so the renderer can draw the stacks in
+            // transit, as with the other item pipes.
+            .sync_data()
+            .ticker(tick_pipe)
+            // One inbox slot per face, inserts only; the filter and spare slots are not
+            // open to automation at all, and nothing may be taken out of a pipe.
+            .sided_access(|face| SidedAccess { insert: vec![face_index(face)], take: Vec::new() })
+            .item_transfer_rule(|transfer| {
+                let Some(face) = transfer.face else { return false };
+                transfer.mode == TransferMode::Insert
+                    && transfer.slot == face_index(face)
+                    && FilterState::load(transfer.data, transfer.items).allows(face, &transfer.stack)
+            }),
+    );
+    ScreenHandlerRegistry::register(
+        ScreenHandlerType::new(block, layout())
+            .on_draw(draw)
+            .on_click(click)
+            .on_button(on_button)
+            // A filter slot holds a sample, never a stack: one item is the registration.
+            .on_slot_rule(|rule: &mut SlotRule<'_>| {
+                if (FILTER_FIRST..FILTER_FIRST + FILTER_SLOTS).contains(&rule.slot) {
+                    rule.max_stack = 1;
+                }
+            }),
+    );
+}

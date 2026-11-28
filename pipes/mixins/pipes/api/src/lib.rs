@@ -5,12 +5,14 @@
 //! PlutoLib, exactly as Tinkers' Construct itself does.
 mod common;
 mod connections;
+mod filter_pipe;
 mod fluid_pipe;
 mod item_pipe;
 
 pub fn hooks() -> pluto_lib::ModHooks {
     item_pipe::register();
     fluid_pipe::register();
+    filter_pipe::register();
     connections::register();
     pluto_lib::no_hooks()
 }

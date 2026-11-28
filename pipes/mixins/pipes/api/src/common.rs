@@ -11,6 +11,7 @@ use pluto_lib::{Direction, FluidStack, Identifier, ItemSlot, Nbt, NbtCompound};
 pub const NAMESPACE: &str = "pipes";
 pub const ITEM_PIPE: &str = "item_pipe";
 pub const EXTRACTION_PIPE: &str = "extraction_pipe";
+pub const FILTER_PIPE: &str = "filter_pipe";
 pub const FLUID_PIPE: &str = "fluid_pipe";
 pub const FLUID_EXTRACTION_PIPE: &str = "fluid_extraction_pipe";
 
@@ -22,9 +23,9 @@ pub fn face_index(face: Direction) -> usize {
     Direction::ALL.iter().position(|own| *own == face).unwrap_or(0)
 }
 
-/// One of this mod's item pipes (the transport pipe or the extraction pipe).
+/// One of this mod's item pipes (the transport pipe, the extraction pipe or the filter pipe).
 pub fn is_item_pipe(id: &Identifier) -> bool {
-    id.namespace() == NAMESPACE && (id.path() == ITEM_PIPE || id.path() == EXTRACTION_PIPE)
+    id.namespace() == NAMESPACE && (id.path() == ITEM_PIPE || id.path() == EXTRACTION_PIPE || id.path() == FILTER_PIPE)
 }
 
 /// One of this mod's fluid pipes.

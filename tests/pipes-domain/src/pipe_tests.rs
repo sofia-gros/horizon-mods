@@ -6,6 +6,7 @@
 //! block entity types declare (and what the registry test below pins down).
 use crate::common::face_index;
 use crate::connections::{self, Family};
+use crate::filter_pipe::{self, FaceMode, FilterState, ListMode};
 use crate::fluid_pipe::{self, FlowState};
 use crate::item_pipe::{self, PipeState, Transit};
 use pluto_lib::{
@@ -64,6 +65,44 @@ impl SimOps {
         self.pipe_data.insert(pos, data);
         self.pipe_items.insert(pos, items);
     }
+    fn add_filter_pipe(&mut self, pos: BlockPos, state: &str) {
+        self.states.insert(pos, state.to_owned());
+        self.pipe_data.insert(pos, NbtCompound::new());
+        self.pipe_items.insert(pos, vec![None; filter_pipe::SLOT_COUNT]);
+    }
+
+    /// Registers the filter pipe's gate: the samples into its filter slots, the modes into
+    /// its saved data, exactly the two places the window writes them.
+    fn set_filter(&mut self, pos: BlockPos, samples: Vec<ItemSlot>, faces: [FaceMode; 6], list: ListMode) {
+        let items = self.pipe_items.get_mut(&pos).expect("filter pipe items");
+        for (slot, sample) in samples.iter().enumerate() {
+            items[filter_pipe::FILTER_FIRST + slot] = Some(sample.clone());
+        }
+        let data = self.pipe_data.get_mut(&pos).expect("filter pipe data");
+        FilterState { faces, list, samples: Vec::new() }.save_modes(data);
+    }
+
+    fn tick_filter(&mut self, pos: BlockPos) {
+        let mut data = self.pipe_data.remove(&pos).expect("filter pipe data");
+        let mut items = self.pipe_items.remove(&pos).expect("filter pipe items");
+        with_neighbours(self, || {
+            let mut tick = BlockEntityTick { pos, data: &mut data, items: &mut items };
+            filter_pipe::tick_pipe(&mut tick);
+        });
+        self.pipe_data.insert(pos, data);
+        self.pipe_items.insert(pos, items);
+    }
+
+    /// Places a stack in a pipe's inbox slot for `face`, as an insert through that face
+    /// would have left it.
+    fn put_in_inbox(&mut self, pos: BlockPos, face: Direction, held: ItemSlot) {
+        self.pipe_items.get_mut(&pos).expect("pipe items")[face_index(face)] = Some(held);
+    }
+
+    fn inbox(&self, pos: BlockPos, face: Direction) -> Option<&ItemSlot> {
+        self.pipe_items.get(&pos).and_then(|items| items[face_index(face)].as_ref())
+    }
+
     fn tick_fluid(&mut self, pos: BlockPos, kind: fluid_pipe::Kind) {
         let mut data = self.pipe_data.remove(&pos).expect("fluid pipe data");
         let mut items: Vec<Option<ItemSlot>> = Vec::new();
@@ -474,4 +513,116 @@ fn the_registered_types_open_one_inbox_slot_per_face_and_refuse_takes() {
     let tanks = BlockEntityTypeRegistry::read_tanks("pipes:fluid_pipe", &NbtCompound::new()).expect("fluid pipe tanks");
     assert_eq!(tanks.len(), 1);
     assert_eq!(tanks[0].capacity, fluid_pipe::CAPACITY);
+}
+
+#[test]
+fn a_whitelist_filter_pipe_passes_listed_items_and_holds_the_rest() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(west, "minecraft:chest", vec![None]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], [FaceMode::Filter; 6], ListMode::Whitelist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:iron_ingot", 3));
+    for _ in 0..12 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(east, "minecraft:iron_ingot"), 3, "the listed item crossed the filter pipe");
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    for _ in 0..12 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "the unlisted item never crossed");
+    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(2), "and it is still waiting in the inbox, not voided");
+}
+
+#[test]
+fn a_blacklist_filter_pipe_refuses_the_listed_items_only() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(west, "minecraft:chest", vec![None]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    sim.set_filter(filter, vec![stack("minecraft:gold_ingot", 1)], [FaceMode::Filter; 6], ListMode::Blacklist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    sim.put_in_inbox(filter, Direction::East, stack("minecraft:iron_ingot", 1));
+    // The iron sits in the east inbox, so its run crosses toward the west chest instead.
+    for _ in 0..12 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(west, "minecraft:iron_ingot"), 1, "the unlisted item crossed");
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "the listed item was refused");
+    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(2), "and it waits in its inbox");
+}
+
+#[test]
+fn a_closed_face_passes_nothing_even_for_a_listed_item() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(west, "minecraft:chest", vec![None]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    let mut faces = [FaceMode::Filter; 6];
+    faces[face_index(Direction::East)] = FaceMode::Closed;
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], faces, ListMode::Whitelist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:iron_ingot", 3));
+    for _ in 0..12 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(east, "minecraft:iron_ingot"), 0, "the only exit is closed, so nothing crossed");
+    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(3), "the stack waits in the inbox for the face to open");
+}
+
+#[test]
+fn open_faces_pass_everything_listed_or_not() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(west, "minecraft:chest", vec![None]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    let mut faces = [FaceMode::Filter; 6];
+    faces[face_index(Direction::West)] = FaceMode::Open;
+    faces[face_index(Direction::East)] = FaceMode::Open;
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], faces, ListMode::Whitelist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    for _ in 0..12 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 2, "an unlisted item crossed between two open faces");
+}
+
+#[test]
+fn filter_modes_and_samples_survive_a_save_load_round_trip() {
+    let mut faces = [FaceMode::Filter; 6];
+    faces[face_index(Direction::Up)] = FaceMode::Open;
+    faces[face_index(Direction::Down)] = FaceMode::Closed;
+    let state = FilterState { faces, list: ListMode::Blacklist, samples: vec![id("minecraft:iron_ingot")] };
+    let mut data = NbtCompound::new();
+    state.save_modes(&mut data);
+    let mut items = vec![None; filter_pipe::SLOT_COUNT];
+    items[filter_pipe::FILTER_FIRST] = Some(stack("minecraft:iron_ingot", 1));
+    assert_eq!(FilterState::load(&data, &items), state, "modes from the data, samples from the slots");
+    assert_eq!(FilterState::load(&NbtCompound::new(), &[]), FilterState::default(), "an untouched pipe filters by an empty whitelist");
+}
+
+#[test]
+fn the_filter_pipe_opens_only_its_inbox_and_refuses_what_its_faces_refuse() {
+    filter_pipe::register();
+    for face in Direction::ALL {
+        let access = BlockEntityTypeRegistry::sided_access("pipes:filter_pipe", face).expect("filter pipe sided access");
+        assert_eq!(access.insert, vec![face_index(face)], "one inbox slot per face");
+        assert!(access.take.is_empty(), "nothing may be taken out of a pipe");
+    }
+    let mut data = NbtCompound::new();
+    FilterState { faces: [FaceMode::Filter; 6], list: ListMode::Whitelist, samples: Vec::new() }.save_modes(&mut data);
+    let mut items = vec![None; filter_pipe::SLOT_COUNT];
+    items[filter_pipe::FILTER_FIRST] = Some(stack("minecraft:iron_ingot", 1));
+    let allowed = |held: ItemSlot, slot: usize, face: Option<Direction>, mode: TransferMode| {
+        BlockEntityTypeRegistry::item_transfer_allowed("pipes:filter_pipe", [0, 0, 0], &data, &items, slot, face, mode, held)
+    };
+    assert!(allowed(stack("minecraft:iron_ingot", 1), face_index(Direction::East), Some(Direction::East), TransferMode::Insert), "a listed item may enter");
+    assert!(!allowed(stack("minecraft:gold_ingot", 1), face_index(Direction::East), Some(Direction::East), TransferMode::Insert), "an unlisted item is refused at the entry face");
+    assert!(!allowed(stack("minecraft:iron_ingot", 1), face_index(Direction::West), Some(Direction::East), TransferMode::Insert), "the slot must be the entry face's own");
+    assert!(!allowed(stack("minecraft:iron_ingot", 1), face_index(Direction::East), Some(Direction::East), TransferMode::Take), "takes are refused");
+    assert!(connections::connectable(Family::Items, &BlockState::parse("pipes:filter_pipe").unwrap()), "item pipes connect to a filter pipe");
 }
