@@ -5,23 +5,19 @@
 //! a filter slot as its sample, and click the face squares to set how each side treats it —
 //! in the style of the classic conduit filters. Items only; fluids have no filter pipe.
 //!
-//! How the state is kept: the samples are real stacks in the block entity's own slots (the
-//! slot rule caps each at one, so a sample is a registration, not storage), and the modes
-//! live in the saved data beside the transit state, so a configured pipe survives save/load
-//! exactly as it was. Routing reads both through [`FilterState`]: the transfer rule refuses a
-//! refused stack at the entry face, and the ticker's filtered routing
-//! (`item_pipe::tick_filtered`) holds or re-routes whatever the faces refuse later.
-//!
-//! Ghost-slot seam: the samples ride real slots because the bridge's ghost-slot click
-//! dispatch is still being wired (PlutoLib audit D7). When the pure ghost/filter-slot
-//! helper lands, only this file's window registration changes — the samples move from slots
-//! to saved data, and [`FilterState`], the modes and the routing stay exactly as they are.
+//! How the state is kept: the window's nine sample slots are ghost slots — clicking one
+//! with an item on the cursor registers that item as the sample and consumes nothing, and
+//! clicking it empty (or right-clicking it) clears the sample. The ghost callback mirrors
+//! each sample into the saved data beside the modes and the transit state, so a configured
+//! pipe survives save/load exactly as it was. Routing reads both through [`FilterState`]:
+//! the transfer rule refuses a refused stack at the entry face, and the ticker's filtered
+//! routing (`item_pipe::tick_filtered`) holds or re-routes whatever the faces refuse later.
 use crate::common::{face_index, FILTER_PIPE, NAMESPACE};
 use crate::item_pipe::{tick_filtered, Around, PipeState};
 use pluto_lib::{
-    BlockEntityTick, BlockEntityType, BlockEntityTypeRegistry, Direction, Identifier, ItemSlot, MenuButton,
+    BlockEntityTick, BlockEntityType, BlockEntityTypeRegistry, Direction, GhostSlot, Identifier, ItemSlot, MenuButton,
     Nbt, NbtCompound, NbtCompoundExt, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout,
-    SidedAccess, SlotRule, TransferMode,
+    SidedAccess, TransferMode,
 };
 
 /// The block entity's first filter slot; the six before it are the per-face inbox slots of
@@ -84,9 +80,10 @@ pub enum ListMode {
 }
 
 /// The filter pipe's gate: the six face modes, the list mode, and the registered items.
-/// The modes live in the block entity's saved data; the items are read from the filter
-/// slots, so a state is assembled wherever the two are at hand (a tick, a transfer rule, a
-/// menu button) and only the modes are ever written back.
+/// Everything lives in the block entity's saved data — the modes under `filter_faces` /
+/// `filter_list`, the samples as the positional `filter_samples` string list the ghost
+/// callbacks maintain — so a state is assembled wherever the data is at hand (a tick, a
+/// transfer rule, a menu button).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterState {
     pub faces: [FaceMode; 6],
@@ -100,16 +97,25 @@ impl Default for FilterState {
     }
 }
 
+/// The saved sample ids, one per window slot (an empty string is an empty slot): the
+/// positional `filter_samples` list the ghost callbacks maintain in the saved data.
+fn sample_slots(data: &NbtCompound) -> Vec<String> {
+    let mut ids = vec![String::new(); FILTER_SLOTS];
+    if let Some(Nbt::List(list)) = data.get("filter_samples") {
+        for (slot, entry) in ids.iter_mut().zip(list.iter()) {
+            if let Nbt::String(id) = entry {
+                *slot = id.clone();
+            }
+        }
+    }
+    ids
+}
+
 impl FilterState {
-    /// The gate as the saved data and the block entity's slots currently say it is.
-    pub fn load(data: &NbtCompound, items: &[Option<ItemSlot>]) -> Self {
+    /// The gate as the saved data currently says it is.
+    pub fn load(data: &NbtCompound) -> Self {
         let mut state = FilterState::load_modes(data);
-        state.samples = items
-            .iter()
-            .skip(FILTER_FIRST)
-            .take(FILTER_SLOTS)
-            .filter_map(|slot| slot.as_ref().map(|stack| stack.item.clone()))
-            .collect();
+        state.samples = sample_slots(data).into_iter().filter_map(|id| Identifier::parse(&id).ok()).collect();
         state
     }
 
@@ -127,11 +133,20 @@ impl FilterState {
         state
     }
 
-    /// Writes the modes back to the saved data (the samples live in the slots, not here).
+    /// Writes the modes back to the saved data (the samples have their own key, below).
     pub fn save_modes(&self, data: &mut NbtCompound) {
         let codes = self.faces.iter().map(|mode| mode.code()).collect();
         data.insert("filter_faces".to_owned(), Nbt::IntArray(codes));
         data.insert("filter_list".to_owned(), Nbt::Int(i32::from(self.list == ListMode::Blacklist)));
+    }
+
+    /// Writes the registered samples back to the saved data, at the head of the
+    /// positional `filter_samples` list (the ghost callbacks maintain the same key in
+    /// place, one entry per window slot).
+    pub fn save_samples(&self, data: &mut NbtCompound) {
+        let mut ids: Vec<Nbt> = self.samples.iter().map(|item| Nbt::String(item.to_string())).collect();
+        ids.resize(FILTER_SLOTS, Nbt::String(String::new()));
+        data.insert("filter_samples".to_owned(), Nbt::List(ids));
     }
 
     pub fn face_mode(&self, face: Direction) -> FaceMode {
@@ -266,7 +281,7 @@ fn on_button(button: &mut MenuButton<'_>) {
 
 pub(crate) fn tick_pipe(ctx: &mut BlockEntityTick<'_>) {
     let mut state = PipeState::load(ctx.data);
-    let filter = FilterState::load(ctx.data, ctx.items);
+    let filter = FilterState::load(ctx.data);
     // The open window reads the modes from the menu's data slots; mirror them every tick
     // so a window opened after the modes were set shows them as they are.
     for face in Direction::ALL {
@@ -295,19 +310,20 @@ pub fn register() {
                 let Some(face) = transfer.face else { return false };
                 transfer.mode == TransferMode::Insert
                     && transfer.slot == face_index(face)
-                    && FilterState::load(transfer.data, transfer.items).allows(face, &transfer.stack)
+                    && FilterState::load(transfer.data).allows(face, &transfer.stack)
             }),
     );
-    ScreenHandlerRegistry::register(
-        ScreenHandlerType::new(block, layout())
-            .on_draw(draw)
-            .on_click(click)
-            .on_button(on_button)
-            // A filter slot holds a sample, never a stack: one item is the registration.
-            .on_slot_rule(|rule: &mut SlotRule<'_>| {
-                if (FILTER_FIRST..FILTER_FIRST + FILTER_SLOTS).contains(&rule.slot) {
-                    rule.max_stack = 1;
-                }
-            }),
-    );
+    let mut window = ScreenHandlerType::new(block, layout()).on_draw(draw).on_click(click).on_button(on_button);
+    // The sample slots are ghost slots: a click registers the clicked item as the
+    // sample and consumes nothing, an empty or right click clears it, and the
+    // callback mirrors the sample into the saved data, where FilterState reads
+    // the list from.
+    for slot in 0..FILTER_SLOTS {
+        window = window.on_ghost_slot(FILTER_FIRST + slot, move |ghost: &mut GhostSlot<'_>| {
+            let mut ids = sample_slots(ghost.data);
+            ids[slot] = ghost.sample.as_ref().map(|stack| stack.item.to_string()).unwrap_or_default();
+            ghost.data.insert("filter_samples".to_owned(), Nbt::List(ids.into_iter().map(Nbt::String).collect()));
+        });
+    }
+    ScreenHandlerRegistry::register(window);
 }

@@ -71,15 +71,14 @@ impl SimOps {
         self.pipe_items.insert(pos, vec![None; filter_pipe::SLOT_COUNT]);
     }
 
-    /// Registers the filter pipe's gate: the samples into its filter slots, the modes into
-    /// its saved data, exactly the two places the window writes them.
+    /// Registers the filter pipe's gate: the modes and the samples both into its saved
+    /// data, exactly where the window leaves them (the modes by the buttons, the samples
+    /// by the ghost callbacks).
     fn set_filter(&mut self, pos: BlockPos, samples: Vec<ItemSlot>, faces: [FaceMode; 6], list: ListMode) {
-        let items = self.pipe_items.get_mut(&pos).expect("filter pipe items");
-        for (slot, sample) in samples.iter().enumerate() {
-            items[filter_pipe::FILTER_FIRST + slot] = Some(sample.clone());
-        }
         let data = self.pipe_data.get_mut(&pos).expect("filter pipe data");
-        FilterState { faces, list, samples: Vec::new() }.save_modes(data);
+        let state = FilterState { faces, list, samples: samples.iter().map(|stack| stack.item.clone()).collect() };
+        state.save_modes(data);
+        state.save_samples(data);
     }
 
     fn tick_filter(&mut self, pos: BlockPos) {
@@ -599,10 +598,9 @@ fn filter_modes_and_samples_survive_a_save_load_round_trip() {
     let state = FilterState { faces, list: ListMode::Blacklist, samples: vec![id("minecraft:iron_ingot")] };
     let mut data = NbtCompound::new();
     state.save_modes(&mut data);
-    let mut items = vec![None; filter_pipe::SLOT_COUNT];
-    items[filter_pipe::FILTER_FIRST] = Some(stack("minecraft:iron_ingot", 1));
-    assert_eq!(FilterState::load(&data, &items), state, "modes from the data, samples from the slots");
-    assert_eq!(FilterState::load(&NbtCompound::new(), &[]), FilterState::default(), "an untouched pipe filters by an empty whitelist");
+    state.save_samples(&mut data);
+    assert_eq!(FilterState::load(&data), state, "modes and samples from the data");
+    assert_eq!(FilterState::load(&NbtCompound::new()), FilterState::default(), "an untouched pipe filters by an empty whitelist");
 }
 
 #[test]
@@ -614,9 +612,10 @@ fn the_filter_pipe_opens_only_its_inbox_and_refuses_what_its_faces_refuse() {
         assert!(access.take.is_empty(), "nothing may be taken out of a pipe");
     }
     let mut data = NbtCompound::new();
-    FilterState { faces: [FaceMode::Filter; 6], list: ListMode::Whitelist, samples: Vec::new() }.save_modes(&mut data);
-    let mut items = vec![None; filter_pipe::SLOT_COUNT];
-    items[filter_pipe::FILTER_FIRST] = Some(stack("minecraft:iron_ingot", 1));
+    let gate = FilterState { faces: [FaceMode::Filter; 6], list: ListMode::Whitelist, samples: vec![id("minecraft:iron_ingot")] };
+    gate.save_modes(&mut data);
+    gate.save_samples(&mut data);
+    let items = vec![None; filter_pipe::SLOT_COUNT];
     let allowed = |held: ItemSlot, slot: usize, face: Option<Direction>, mode: TransferMode| {
         BlockEntityTypeRegistry::item_transfer_allowed("pipes:filter_pipe", [0, 0, 0], &data, &items, slot, face, mode, held)
     };
