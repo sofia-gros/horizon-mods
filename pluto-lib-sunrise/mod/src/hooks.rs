@@ -163,6 +163,28 @@ pub(crate) fn client_scoped<R>(host: &mut dyn mod_api::ClientHost, f: impl FnOnc
     player_api::with_ops(&mut ClientOps(handle), f)
 }
 
+/// Runs `f` with the reach a block entity callback is promised: everything
+/// [`scoped`] opens, plus the ticking dimension and the neighbour scope —
+/// the reach the woven use and place passes opened around the pure
+/// dispatch (a faucet's use hook finds the tank behind it through the
+/// neighbour scope, or it finds nothing). Used by the block entity Part's
+/// use and place dispatches in `parts`, which arrive as Part calls rather
+/// than as the hook entries `scoped` serves.
+pub(crate) fn scoped_be<R>(host: &mut dyn mod_api::ServerHost, f: impl FnOnce() -> R) -> R {
+    let dimension = host.dimension().to_owned();
+    let ticking = dimension.clone();
+    let handle = ServerHandle::new(host);
+    world_api_v1::with_ticking_dimension(&ticking, || {
+        player_api::with_ops(&mut HostOps(handle), || {
+            world_api_v1::with_world(&mut HostWorld(handle), || {
+                neighbour_api_v1::with_neighbours(&mut HostNeighbours { host: handle, dimension }, || {
+                    book_api_v1::with_books(&mut HostBookOps(handle), f)
+                })
+            })
+        })
+    })
+}
+
 fn intern_sound(id:&str)->&'static str {
     static INTERN:std::sync::Mutex<Vec<&'static str>>=std::sync::Mutex::new(Vec::new());
     let mut table=INTERN.lock().unwrap();

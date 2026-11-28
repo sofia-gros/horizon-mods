@@ -45,6 +45,7 @@ pub fn register_parts(registrar: &mut dyn mod_api::Registrar) {
 fn register_block_entities(registrar: &mut dyn mod_api::Registrar) {
     let types = block_entity_api_v1::registered_types();
     let mut by_id: BTreeMap<String, Vec<BlockEntityType>> = BTreeMap::new();
+    let mut place_attached: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entity_type in types {
         by_id.entry(entity_type.id.to_string()).or_default().push(entity_type);
     }
@@ -52,7 +53,7 @@ fn register_block_entities(registrar: &mut dyn mod_api::Registrar) {
         let blocks: Vec<String> = group.iter().map(|t| t.block.to_string()).collect();
         let block_refs: Vec<&str> = blocks.iter().map(String::as_str).collect();
         let key = registrar.block_entity_type(&id).blocks(&block_refs).build();
-        let part = PlutoBlockEntityPart { blocks: blocks.clone(), subscribed: be_subscribed(&blocks) };
+        let part = PlutoBlockEntityPart { blocks: blocks.clone(), subscribed: be_subscribed(&blocks), block_subscribed: block_subscribed(&blocks) };
         let _ = registrar.block_entity_part(&key, part);
         for entity_type in &group {
             let block = entity_type.block.to_string();
@@ -94,6 +95,10 @@ fn register_block_entities(registrar: &mut dyn mod_api::Registrar) {
                     registrar.block_fluids(&block_key, declaration);
                 }
             }
+            if block_entity_api_v1::has_place_hook(&block) && place_attached.insert(block.clone()) {
+                let item_key = registrar.item_key(&block);
+                registrar.attach_item_part(item_key, "pluto_lib:block_place", std::sync::Arc::new(PlutoBlockEntityPlacePart));
+            }
         }
     }
 }
@@ -116,6 +121,22 @@ fn be_subscribed(blocks: &[String]) -> &'static [Option<mod_api::HookId>] {
     Box::leak(hooks.into_boxed_slice())
 }
 
+/// The BlockPart hooks one block entity type subscribes: the two use
+/// answers, for the blocks whose pure type answers a use. Placement is
+/// deliberately not here: the BlockPart `on_place` hook hears every state
+/// write (a `/setblock`, a piston move) and carries neither the placed
+/// stack nor the placer, so it cannot serve the pure place contract —
+/// placement rides the item Part instead (see [`PlutoBlockEntityPlacePart`]).
+fn block_subscribed(blocks: &[String]) -> &'static [Option<mod_api::HookId>] {
+    use mod_api::hook_ids as ids;
+    let mut hooks: Vec<Option<mod_api::HookId>> = Vec::new();
+    if blocks.iter().any(|b| block_entity_api_v1::has_use_hook(b)) {
+        hooks.push(ids::use_item_on);
+        hooks.push(ids::use_without_item);
+    }
+    Box::leak(hooks.into_boxed_slice())
+}
+
 /// One block entity type's behaviour, forwarding every Part call to the pure
 /// dispatch over snapshot copies of the entity's data and slots, exactly as
 /// the woven factory and tick passes did inside the game.
@@ -124,10 +145,106 @@ struct PlutoBlockEntityPart {
     /// about, never by the shared type id (floor/wall variants may differ).
     blocks: Vec<String>,
     subscribed: &'static [Option<mod_api::HookId>],
+    block_subscribed: &'static [Option<mod_api::HookId>],
 }
 
 impl mod_api::BlockPart for PlutoBlockEntityPart {
-    fn block_subscribed(&self) -> &'static [Option<mod_api::HookId>] { &[] }
+    fn block_subscribed(&self) -> &'static [Option<mod_api::HookId>] { self.block_subscribed }
+
+    fn use_item_on(&self, host: mod_api::HostSide, event: &mut mod_api::UseItemOnEvent<'_>) -> Option<mod_api::InteractionResult> {
+        self.use_block(host, event.state, event.click)
+    }
+
+    fn use_without_item(&self, host: mod_api::HostSide, event: &mut mod_api::UseWithoutItemEvent<'_>) -> Option<mod_api::InteractionResult> {
+        self.use_block(host, event.state, event.click)
+    }
+}
+
+impl PlutoBlockEntityPart {
+    /// One right click on one of this type's blocks, answered by the pure
+    /// use dispatch: the shared body of the Part's `use_item_on` and
+    /// `use_without_item` (the pure registry keeps a single use hook for
+    /// both, as the woven right-click pass did). The dispatch runs on the
+    /// server only: the client instance defers (`None`), and the game's
+    /// own dispatch lets the server's answer govern the click. The
+    /// outcome is applied whole — the saved data and slots committed, a
+    /// changed hand written back, the given stacks handed over (the rest
+    /// dropped at the player's feet) — before the result is mapped, as
+    /// the woven pass applied it.
+    fn use_block(&self, host: mod_api::HostSide, state: mod_api::BlockState, click: &mod_api::BlockClick<'_>) -> Option<mod_api::InteractionResult> {
+        use crate::pure::base::action_result::ActionResult;
+        let mod_api::HostSide::Server(host) = host else { return None };
+        let host_ref: &dyn mod_api::Host = host;
+        let block = parse_state_text(&host_ref.block_state_string(state)?).0;
+        if !self.blocks.iter().any(|owned| owned == &block) { return None }
+        if !block_entity_api_v1::has_use_hook(&block) { return None }
+        let player = host.player(click.player)?;
+        let level = player.level(host_ref)?;
+        let entity = host.block_entity(level, click.pos)?;
+        let snapshot = host_snapshot(host_ref, entity, click.pos, &block)?;
+        let held = click.stack.and_then(|stack| crate::hooks::slot_of(stack));
+        // The click itself carries no sneaking fact; the player's own
+        // secondary-use state at this moment is the contract's field
+        // (vanilla `isSecondaryUseActive`). Where the host cannot say,
+        // the click reads as not sneaking.
+        let sneaking = player.is_secondary_use_active(host_ref).unwrap_or(false);
+        let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
+        let outcome = crate::hooks::scoped_be(host, || {
+            block_entity_api_v1::BlockEntityTypeRegistry::use_block(&block, click.pos, &mut data, &mut items, held.clone(), sneaking)
+        })?;
+        if !snapshot.commit_host(host, entity, &data, &items) { return None }
+        if outcome.held != held {
+            let _ = mod_api::LivingRef::new(player.entity()).set_hand_item(host, click.hand, crate::hooks::native_slot(outcome.held.clone()));
+        }
+        for given in &outcome.give {
+            if let Some(stack) = crate::hooks::native_slot(Some(given.clone())) {
+                if let Ok(Some(rest)) = player.give_stack(host, stack) {
+                    let _ = player.drop_stack(host, rest, false);
+                }
+            }
+        }
+        Some(match outcome.result {
+            ActionResult::Success => mod_api::InteractionResult::SuccessServer,
+            ActionResult::Consume | ActionResult::ConsumePartial => mod_api::InteractionResult::Consume,
+            ActionResult::Pass => mod_api::InteractionResult::Pass,
+            ActionResult::Fail => mod_api::InteractionResult::Fail,
+        })
+    }
+}
+
+/// The block entity placement hook, riding the item Part: the game's
+/// `on_block_placed_by` notice is the one placement surface that carries
+/// the pure contract whole — it fires only for a block item's placement,
+/// after the final state and the stack's block entity data are applied
+/// and `setPlacedBy` has run, before the stack is consumed, and it
+/// carries the placed stack at its pre-shrink count and the placer
+/// (`None` for a dispenser, the contract's "the game names none").
+/// Attached to the block's own item for every block whose type places
+/// (see `register_block_entities`).
+struct PlutoBlockEntityPlacePart;
+
+#[mod_api::sunrise_part]
+impl mod_api::ItemPart for PlutoBlockEntityPlacePart {
+    fn on_block_placed_by(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::OnBlockPlacedByEvent<'_>) {
+        let host_ref: &dyn mod_api::Host = host;
+        let Some(text) = host_ref.block_state_string(event.state) else { return };
+        let block = parse_state_text(&text).0;
+        if !block_entity_api_v1::has_place_hook(&block) { return }
+        let Some(stack) = crate::hooks::slot_of(event.stack) else { return };
+        let Some(entity) = host.block_entity(event.level, event.pos) else { return };
+        let Some(snapshot) = host_snapshot(host_ref, entity, event.pos, &block) else { return };
+        let player = event.placer.map(|placer| ServerPlayer {
+            uuid: placer.uuid(),
+            name: placer.name(host_ref).unwrap_or_default().to_owned(),
+        });
+        let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
+        let ran = crate::hooks::scoped_be(host, || {
+            block_entity_api_v1::place(&block, event.pos, stack, player, &mut data, &mut items)
+        });
+        if ran {
+            snapshot.commit_host(host, entity, &data, &items);
+        }
+    }
 }
 
 /// The entity snapshot a Part call works on: its saved data and item slots as
@@ -164,6 +281,51 @@ impl Snapshot {
             }
         }
     }
+
+    /// Writes the snapshot back through the entity's host handle, for the
+    /// Part calls that carry no subject view (a use, a placement): the
+    /// saved data replaced whole (the pure data is the payload
+    /// [`host_snapshot`] read), the changed slots written after it inside
+    /// one transaction — data first, so a payload load can never undo a
+    /// slot write — then the entity marked changed and synced to clients,
+    /// as the woven passes synced it. False when the writes could not run
+    /// (no transaction could open), leaving the entity untouched. The
+    /// view commit's menu-data mirror has no counterpart here: no menu is
+    /// open on the entity during a click or a placement.
+    fn commit_host(&self, host: &mut dyn mod_api::ServerHost, entity: mod_api::BlockEntityRef, data: &NbtCompound, items: &[Option<ItemSlot>]) -> bool {
+        use mod_api::HostTransaction as _;
+        let data_changed = *data != self.data;
+        let items_changed = items.iter().enumerate().any(|(index, slot)| self.items.get(index) != Some(slot));
+        if !data_changed && !items_changed { return true }
+        let written = host.transaction(|host, tx| {
+            if data_changed {
+                let _ = entity.replace_data(host, crate::hooks::compound_to_tag(data));
+            }
+            for (index, slot) in items.iter().enumerate() {
+                if self.items.get(index) != Some(slot) {
+                    let _ = entity.set_item_slot(host, tx, index as u32, crate::hooks::native_slot(slot.clone()));
+                }
+            }
+            Ok::<(), ()>(())
+        });
+        if written.is_err() { return false }
+        let _ = entity.set_changed(host);
+        let _ = entity.sync(host);
+        true
+    }
+}
+
+/// A block entity's snapshot read through its host handle: the saved data
+/// (the handle's `saveWithoutMetadata` payload, the same shape the
+/// subject view's `nbt` carries) and the type's declared slots, as pure
+/// values.
+fn host_snapshot(host: &dyn mod_api::Host, entity: mod_api::BlockEntityRef, pos: [i32; 3], block: &str) -> Option<Snapshot> {
+    let data = crate::hooks::compound_from_tag(&entity.data(host)?);
+    let slots = block_entity_api_v1::item_slots(block).unwrap_or(0);
+    let items = (0..slots)
+        .map(|slot| entity.item_slot(host, slot).ok().flatten().and_then(|stack| crate::hooks::slot_of(&stack)))
+        .collect();
+    Some(Snapshot { pos, data, items })
 }
 
 impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
