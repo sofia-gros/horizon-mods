@@ -314,6 +314,20 @@ fn attachment_write(host: &mut dyn mod_api::ServerHost, holder: Holder, id: &str
     key.set(host, holder, text).is_ok()
 }
 
+/// The carried numbering's equipment slots as mod_api equipment slots:
+/// feet 100, legs 101, chest 102, head 103, offhand -106 (see
+/// [`player_api::PlayerOps::set_stack`]). Any other number is not equipment.
+fn carried_equipment(slot: i32) -> Option<mod_api::EquipmentSlot> {
+    match slot {
+        100 => Some(mod_api::EquipmentSlot::Feet),
+        101 => Some(mod_api::EquipmentSlot::Legs),
+        102 => Some(mod_api::EquipmentSlot::Chest),
+        103 => Some(mod_api::EquipmentSlot::Head),
+        -106 => Some(mod_api::EquipmentSlot::OffHand),
+        _ => None,
+    }
+}
+
 impl PlayerOps for HostOps {
     fn net_send_to_player(&mut self, player: u128, channel: &str, data: &[u8]) -> Result<(), String> {
         let host = self.host();
@@ -358,6 +372,93 @@ impl PlayerOps for HostOps {
             Ok(None) => None,
             Err(_) => Some(stack),
         }
+    }
+
+    fn stack(&mut self, player: u128, slot: i32) -> Option<player_api::StackData> {
+        if !(0..36).contains(&slot) {
+            return None;
+        }
+        let host = self.host();
+        let target = host.player(player)?;
+        target
+            .with_inventory(host, |view| {
+                view.get(slot as u32).and_then(|held| held.project()).filter(|stack| stack.count() > 0).map(|stack| read_stack(&stack))
+            })
+            .flatten()
+    }
+
+    fn update_stack(&mut self, player: u128, slot: i32, expected_item: &str, new: &player_api::StackData) -> bool {
+        // The write replaces the stack wholesale once the item check passes:
+        // a StackData carries count, damage and custom data together, and the
+        // native conversion writes exactly those, as give_stack's does. A new
+        // count of 0 clears the slot.
+        let native = match new.count {
+            0 => None,
+            _ => match native_stack(new) {
+                Some(native) => Some(native),
+                None => return false,
+            },
+        };
+        if (0..36).contains(&slot) {
+            let host = self.host();
+            let Some(target) = host.player(player) else { return false };
+            let current = target.with_inventory(host, |view| view.get(slot as u32).and_then(|held| held.project())).flatten();
+            let Some(current) = current else { return false };
+            if current.count() == 0 || stack_item_name(&current) != expected_item {
+                return false;
+            }
+            return target.set_inventory_slot(host, slot as u32, native).is_ok();
+        }
+        let Some(equipment) = carried_equipment(slot) else { return false };
+        let host = self.host();
+        let Some(target) = host.player(player) else { return false };
+        let Some(living) = host.living(target.entity()) else { return false };
+        let current = living.with_equipment(host, equipment, |view| view.project()).flatten();
+        let Some(current) = current else { return false };
+        if current.count() == 0 || stack_item_name(&current) != expected_item {
+            return false;
+        }
+        matches!(living.set_equipment(host, equipment, native), Ok(true))
+    }
+
+    fn set_stack(&mut self, player: u128, slot: i32, stack: Option<&player_api::StackData>) -> bool {
+        // A count of 0 clears, as the carried read's empty slot does.
+        let native = match stack {
+            Some(data) if data.count > 0 => match native_stack(data) {
+                Some(native) => Some(native),
+                None => return false,
+            },
+            _ => None,
+        };
+        if (0..36).contains(&slot) {
+            let host = self.host();
+            let Some(target) = host.player(player) else { return false };
+            // The main slots go through the host's inventory write. That write
+            // carries no expected stack at this pin, so the checked write the
+            // contract names collapses to the write itself: it refuses, and
+            // writes nothing, when the player's state is unavailable (inside
+            // the player's own turn, or a stale handle), which is the refusal
+            // the canonical checked write made.
+            return target.set_inventory_slot(host, slot as u32, native).is_ok();
+        }
+        // The equipment slots: the equipment write (LivingEntity.setItemSlot)
+        // creates a stack in an empty slot and clears with None.
+        let Some(equipment) = carried_equipment(slot) else { return false };
+        let host = self.host();
+        let Some(target) = host.player(player) else { return false };
+        let Some(living) = host.living(target.entity()) else { return false };
+        matches!(living.set_equipment(host, equipment, native), Ok(true))
+    }
+
+    fn stack_named(&mut self, player: u128, slot: i32) -> Option<player_api::StackData> {
+        if (0..36).contains(&slot) {
+            return self.stack(player, slot);
+        }
+        let equipment = carried_equipment(slot)?;
+        let host = self.host();
+        let target = host.player(player)?;
+        let living = host.living(target.entity())?;
+        living.with_equipment(host, equipment, |view| view.project()).flatten().filter(|stack| stack.count() > 0).map(|stack| read_stack(&stack))
     }
 
     fn open_item_menu(&mut self, player: u128, menu: &str, title: &str, items: Vec<Option<crate::pure::block_entity_api_v1::ItemSlot>>, extra: Vec<u8>) -> Option<i32> {
@@ -417,6 +518,53 @@ impl PlayerOps for HostOps {
         let Some(target) = host.player(player) else { return 0 };
         let occupied: Vec<(u32, ItemStack)> = target.with_inventory(host, |view| {
             view.iter().filter(|(_, stack)| mod_api::__private::item_key_id(stack.item()) == Some(item)).filter_map(|(slot, stack)| stack.project().map(|owned| (slot, owned))).collect()
+        }).unwrap_or_default();
+        let mut left = count;
+        for (slot, stack) in occupied {
+            if left == 0 {
+                break;
+            }
+            let taken = left.min(stack.count());
+            left -= taken;
+            let rest = stack.count() - taken;
+            let replacement = if rest == 0 {
+                None
+            } else {
+                let mut shrunk = stack.clone();
+                let _ = shrunk.set_count(rest);
+                Some(shrunk)
+            };
+            if target.set_inventory_slot(host, slot, replacement).is_err() {
+                left += taken;
+                break;
+            }
+        }
+        count - left
+    }
+
+    fn count_in_tag(&mut self, player: u128, tag: &str) -> u32 {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return 0 };
+        let Some(tag_id) = mod_api::Identifier::parse_namespaced(tag) else { return 0 };
+        let Some(tag) = mod_api::__private::tag_key(&tag_id) else { return 0 };
+        let tag = tag.typed::<mod_api::ItemKey>();
+        let tags = host.tags();
+        // The main inventory only, as the contract names it: the view also
+        // lends the worn slots past 35, which take_while cuts off.
+        target.with_inventory(host, |view| {
+            view.iter().take_while(|(slot, _)| *slot < 36).filter(|(_, stack)| tags.is_in_tag(stack.item(), tag).unwrap_or(false)).map(|(_, stack)| stack.count()).sum()
+        }).unwrap_or(0)
+    }
+
+    fn take_in_tag(&mut self, player: u128, tag: &str, count: u32) -> u32 {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return 0 };
+        let Some(tag_id) = mod_api::Identifier::parse_namespaced(tag) else { return 0 };
+        let Some(tag) = mod_api::__private::tag_key(&tag_id) else { return 0 };
+        let tag = tag.typed::<mod_api::ItemKey>();
+        let tags = host.tags();
+        let occupied: Vec<(u32, ItemStack)> = target.with_inventory(host, |view| {
+            view.iter().take_while(|(slot, _)| *slot < 36).filter(|(_, stack)| tags.is_in_tag(stack.item(), tag).unwrap_or(false)).filter_map(|(slot, stack)| stack.project().map(|owned| (slot, owned))).collect()
         }).unwrap_or_default();
         let mut left = count;
         for (slot, stack) in occupied {
@@ -509,6 +657,72 @@ impl PlayerOps for HostOps {
         let host = self.host();
         let target = host.player(player)?;
         target.selected_slot(host).map(|slot| slot as i32)
+    }
+
+    fn is_item_on_cooldown(&mut self, player: u128, item: &str) -> bool {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return false };
+        let Some(key) = mod_api::__private::item_key(item) else { return false };
+        let Some(stack) = ItemStack::new(key, 1) else { return false };
+        // The group an item cools down in comes from a fresh stack, as the
+        // game's own cooldown module resolves it (the item's use_cooldown
+        // component, else the item's default group).
+        let group = host.item_cooldown_group(&stack);
+        target.has_item_cooldown(host, &group).unwrap_or(false)
+    }
+
+    fn start_item_cooldown(&mut self, player: u128, item: &str, ticks: i32) {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return };
+        let Some(key) = mod_api::__private::item_key(item) else { return };
+        let Some(stack) = ItemStack::new(key, 1) else { return };
+        let group = host.item_cooldown_group(&stack);
+        let _ = target.set_item_cooldown(host, &group, ticks);
+    }
+
+    fn release_use(&mut self, player: u128) -> bool {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return false };
+        let Some(living) = host.living(target.entity()) else { return false };
+        living.release_using_item(host)
+    }
+
+    fn stop_use(&mut self, _player: u128) -> bool {
+        // No mod_api surface ends a use without running its release: LivingRef
+        // offers release_using_item (release_use above) but no stop_using_item,
+        // at the pin or on upstream main, and the game-side use-stop queue is
+        // not callable from the bridge. See the A3 record in STATUS.md of the
+        // sunrise-connect-playerops lane.
+        false
+    }
+
+    fn swing_hand(&mut self, player: u128, hand: events_interaction_v0::Hand) -> bool {
+        let host = self.host();
+        let Some(target) = host.player(player) else { return false };
+        let Some(living) = host.living(target.entity()) else { return false };
+        let hand = match hand {
+            events_interaction_v0::Hand::Main => mod_api::Hand::Main,
+            events_interaction_v0::Hand::Off => mod_api::Hand::Off,
+        };
+        // send_to_self: the arm moves on the player's own screen too, as the
+        // contract's swing does; the backend answers whether a swing started.
+        living.swing(host, hand, true)
+    }
+
+    fn broadcast_item_break(&mut self, _player: u128, _slot: entity_events_v1::StackSlot, _stack: &player_api::StackData) -> bool {
+        // No mod_api surface runs ServerPlayer.onEquippedItemBroken for a
+        // stack the caller already broke: the game's player_equipment_broke is
+        // reached only from its own wear paths, at the pin or on upstream
+        // main. See the A3 record in STATUS.md of the
+        // sunrise-connect-playerops lane.
+        false
+    }
+
+    fn attribute_value(&mut self, player: u128, attribute: &str) -> Option<f64> {
+        let host = self.host();
+        let target = host.player(player)?;
+        let living = host.living(target.entity())?;
+        living.attribute_value(host, attribute)
     }
 }
 

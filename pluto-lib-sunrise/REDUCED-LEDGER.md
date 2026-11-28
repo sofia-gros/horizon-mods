@@ -424,3 +424,33 @@ ships. Verification: `cargo +1.99.1 check --lib` clean and
 (baseline 373 + 1 new; agent-side, private target dir). The package
 gate (`cargo sunrise-mod check` / weave-plan) is PC-side and was
 not run for this change.
+
+## Addendum 2026-11-28 — PlayerOps A3 remainder connected via the bridge
+
+The mock audit's finding A3 (the half of PlayerOps still answering
+trait defaults in the bridge's HostOps) is connected at the same pin
+**ba1f24e4ad41** through mod_api, in `mod/src/hooks.rs` only; the
+public API is unchanged. Connected: `stack` / `update_stack` /
+`set_stack` / `stack_named` (the PlayerRef inventory view plus the
+LivingRef equipment read/write), `count_in_tag` / `take_in_tag`
+(`Tags::is_in_tag` over the main inventory), `is_item_on_cooldown` /
+`start_item_cooldown` (the host's `item_cooldown_group` over a fresh
+stack, then the PlayerRef cooldown calls), `release_use`
+(`LivingRef::release_using_item`), `swing_hand` (`LivingRef::swing`
+with send_to_self), and `attribute_value`
+(`LivingRef::attribute_value`).
+
+Two methods stay at their defaults — no mod_api surface serves them
+at the pin or on upstream main, so they are upstream-gap material,
+not bridge work: `stop_use` (LivingRef offers `release_using_item`
+but no stop-without-release call; the game-side use-stop queue is
+not callable from the bridge) and `broadcast_item_break`
+(`player_equipment_broke` is reached only from the game's own wear
+paths; no caller-supplied break broadcast exists).
+
+Residual nuances at this pin: `set_stack`'s main slots use the
+host's inventory write, which carries no expected stack, so the
+contract's checked write collapses to that write's own refusal when
+the player's state is unavailable; `swing_hand` answers whether a
+swing started, where the canonical queue backend answered whether
+it queued.
