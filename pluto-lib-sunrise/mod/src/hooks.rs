@@ -155,6 +155,14 @@ pub(crate) fn scoped<R>(host: &mut dyn mod_api::ServerHost, f: impl FnOnce() -> 
     })
 }
 
+/// Runs `f` with the player scope open over the client host. The client scope's one
+/// live verb is the payload send to the server (see ClientOps); it is what lets a
+/// client receiver answer the payload it just got.
+pub(crate) fn client_scoped<R>(host: &mut dyn mod_api::ClientHost, f: impl FnOnce() -> R) -> R {
+    let mut handle = ClientHandle::new(host);
+    player_api::with_ops(&mut ClientOps(handle), f)
+}
+
 fn intern_sound(id:&str)->&'static str {
     static INTERN:std::sync::Mutex<Vec<&'static str>>=std::sync::Mutex::new(Vec::new());
     let mut table=INTERN.lock().unwrap();
@@ -181,6 +189,76 @@ struct HostWorld(ServerHandle);
 impl HostOps {
     fn host(&mut self) -> &mut dyn mod_api::ServerHost {
         self.0.get()
+    }
+}
+
+/// The player scope on the client: its one live verb is the payload send to the
+/// connected server, through the client host's payload area. The server-player
+/// verbs have no client meaning — a client holds no server player to tell, give
+/// to or read — so they answer the same inert values HostOps answers for a
+/// player who is not online.
+struct ClientOps(ClientHandle);
+
+impl ClientOps {
+    fn host(&mut self) -> &mut dyn mod_api::ClientHost {
+        self.0.get()
+    }
+}
+
+impl PlayerOps for ClientOps {
+    fn net_send_to_server(&mut self, channel: &str, data: &[u8]) -> Result<(), String> {
+        let host = self.host();
+        host.send_payload_to_server(&PayloadId(channel.to_owned()), PayloadBytes(data.to_vec()))
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn tell(&mut self, _player: u128, _line: &str) -> bool {
+        false
+    }
+
+    fn give(&mut self, _player: u128, _item: &str, count: u32) -> u32 {
+        count
+    }
+
+    fn attachment_get(&mut self, _player: u128, _id: &str) -> Option<String> {
+        None
+    }
+
+    fn attachment_set(&mut self, _player: u128, _id: &str, _json: &str) -> bool {
+        false
+    }
+
+    fn count_item(&mut self, _player: u128, _item: &str) -> u32 {
+        0
+    }
+
+    fn take_item(&mut self, _player: u128, _item: &str, _count: u32) -> u32 {
+        0
+    }
+
+    fn empty_slots(&mut self, _player: u128) -> u32 {
+        0
+    }
+
+    fn language(&mut self, _player: u128) -> Option<String> {
+        None
+    }
+
+    fn add_effect(&mut self, _player: u128, _effect: &EffectInstance) -> bool {
+        false
+    }
+
+    fn remove_effect(&mut self, _player: u128, _id: &str) -> bool {
+        false
+    }
+
+    fn effects(&mut self, _player: u128) -> Option<Vec<EffectInstance>> {
+        None
+    }
+
+    fn food(&mut self, _player: u128) -> Option<FoodStatus> {
+        None
     }
 }
 
@@ -1718,10 +1796,22 @@ pub(crate) fn compute_fov_modifier(host: &dyn mod_api::ClientHost, event: &mut m
     }
 }
 
-pub(crate) fn client_player_logging_in() {
-    // The Horizon body ran the pure call under the host scopes; the client
-    // host adapters are L6's.
-    networking_api_v1::client_joined();
+pub(crate) fn client_player_logging_in(host: &mut dyn mod_api::ClientHost) {
+    // The join callback runs under the client scope, so a consumer can send
+    // its first payload from inside it (the other client host adapters are
+    // still L6's).
+    client_scoped(host, || networking_api_v1::client_joined());
+}
+
+/// A play packet from the server reached the client: a custom payload goes to
+/// the pure client receivers. The dispatch runs under the client scope so a
+/// receiver can answer with a send of its own; every other packet type is the
+/// game's alone and is not PlutoLib's to route.
+pub(crate) fn client_packet(host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ClientPacketEvent<'_>) {
+    let Some(payload) = event.packet.custom_payload else { return; };
+    let channel = payload.channel;
+    let data = payload.data;
+    client_scoped(host, || networking_api_v1::from_server(channel, data));
 }
 
 pub(crate) fn client_setup() {
