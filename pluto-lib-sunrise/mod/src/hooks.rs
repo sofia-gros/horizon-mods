@@ -2462,16 +2462,6 @@ pub(crate) fn player_destroyed_block(host: mod_api::HostSide, event: &mut mod_ap
     }
 }
 
-/// The per-player flush backstop: a queued break whose completion event
-/// never fired still completes once its block verifiably reads changed.
-pub(crate) fn player_tick_post(host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
-    let mod_api::HostSide::Server(host) = host else { return };
-    if !events_interaction_v0::after_block_break_heard() {
-        return;
-    }
-    flush_block_breaks(host, event.player.uuid());
-}
-
 /// The removal-path experience sample. block_drops fires while the game
 /// computes a destroyed block's drops — for player breaks among others —
 /// and carries the experience the game settled on; the noted breaker for
@@ -3547,6 +3537,13 @@ pub(crate) fn player_tick_post(host: mod_api::HostSide, event: &mut mod_api::Pla
     let mod_api::HostSide::Server(host) = host else { return };
     let player = event.player;
     let uuid = player.uuid();
+    // The per-player break flush backstop rides the same hook (it arrived as
+    // its own player_tick_post wiring with the break-context connection): a
+    // queued break whose completion event never fired still completes once
+    // its block verifiably reads changed.
+    if events_interaction_v0::after_block_break_heard() {
+        flush_block_breaks(host, uuid);
+    }
     let entity = player.entity();
     let entity_id = entity.id() as i32;
     let level = entity.level(host);

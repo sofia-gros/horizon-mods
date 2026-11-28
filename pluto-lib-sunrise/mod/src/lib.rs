@@ -225,10 +225,6 @@ impl mod_api::Hooks for Mod {
         hooks::player_destroyed_block(host, event);
     }
 
-    fn player_tick_post(&self, host: mod_api::HostSide, event: &mut mod_api::PlayerTickPostEvent) {
-        hooks::player_tick_post(host, event);
-    }
-
     fn ingredient(&self, context: &dyn mod_api::DataLoadContext, event: &mut mod_api::IngredientEvent<'_>) -> Option<mod_api::IngredientDefinition> {
         let _ = context;
         hooks::ingredient(event)
