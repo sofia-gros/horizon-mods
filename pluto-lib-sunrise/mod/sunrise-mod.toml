@@ -809,23 +809,14 @@ name = "pluto_movement"
 source = "src/movement-apply.rs"
 visibility = "pub"
 
-# The factors are applied when the loaded table is bound for use.
-# `MovementProperties::bind` is not a declared internal at this pin, so
-# the seam rides its sole runtime caller,
-# `MotionResources::load_with_conditions`: the bound table lands in the
-# returned struct's `blocks` field, and the registry the table was bound
-# against is the call's `assets.registry` — the same registry the `bind`
-# receiver held (the table file is opened with it). A failed load keeps
-# the host's error untouched.
-[[native.mixin]]
-id = "movement-table"
-target = "sunrise_client_lib::motion::MotionResources::load_with_conditions"
-kind = "RETURN"
-helper = "src/movement-table.rs"
-bindings = [
-  { name = "value", ty = "Result<MotionResources>", value = "$value" },
-  { name = "assets", ty = "&Assets", value = "assets" },
-]
+# The movement-table mixin that rides this module is quarantined
+# (sunrise-quarantine.toml): at pin ba1f24e4ad41 neither
+# `MovementProperties::bind` nor its caller
+# `MotionResources::load_with_conditions` is in the build's
+# replaceable-function index, so the weave plan refuses the entry
+# (E_MIXIN_NOT_REPLACEABLE; PC gate stage 3, 2026-11-29). The module
+# and helpers stay so the seam is ready when upstream indexes the
+# load path (sunrise#5934).
 
 # ==== merged from mixins/pluto_native_creative/sunrise-mod.toml ====
 [[native.module]]

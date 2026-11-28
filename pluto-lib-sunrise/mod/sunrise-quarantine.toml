@@ -552,6 +552,32 @@ name = "pluto_wire_read"
 source = "src/wire-read.rs"
 visibility = "pub"
 
+# The factors are applied when the loaded table is bound for use.
+# The original target, `MovementProperties::bind`, is not a declared
+# internal at pin ba1f24e4ad41 (sunrise#5934), so the seam was
+# retargeted to its sole runtime caller,
+# `MotionResources::load_with_conditions` — and the PC weave-plan
+# check refused that too (v1.1.0 gate stage 3, 2026-11-29):
+# E_MIXIN_NOT_REPLACEABLE, because the caller sits in
+# sunrise_client_lib, a crate below the game crate, and none of its
+# MotionResources functions are in the build's replaceable-function
+# index (functions.json, verified against the pin's copy). The bound
+# table lands in the returned struct's `blocks` field, and the
+# registry the table was bound against is the call's
+# `assets.registry` — the same registry the `bind` receiver held
+# (the table file is opened with it). A failed load keeps the host's
+# error untouched. Restore this entry to sunrise-mod.toml when
+# upstream indexes or marks the motion load path.
+[[native.mixin]]
+id = "movement-table"
+target = "sunrise_client_lib::motion::MotionResources::load_with_conditions"
+kind = "RETURN"
+helper = "src/movement-table.rs"
+bindings = [
+  { name = "value", ty = "Result<MotionResources>", value = "$value" },
+  { name = "assets", ty = "&Assets", value = "assets" },
+]
+
 [[native.mixin]]
 id = "landing-state-clear"
 target = "sunrise_client_render::chunk_map::ChunkMap::clear"

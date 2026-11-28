@@ -568,3 +568,32 @@ decoded-image read for textures — usable outside reload prepare.
 When such a surface ships, install the backend with
 `set_client_resource_backend` from the bridge's client reload hook
 and delete this entry.
+
+## Addendum 2026-11-29 - movement-table: caller retarget refused by the weave plan, re-quarantined
+
+The `movement-table` row above went back to NR. The caller retarget
+(a RETURN mixin on `MotionResources::load_with_conditions`, the
+sole runtime caller of `MovementProperties::bind`) passed every
+agent-side suite but failed the PC weave-plan check
+(E_MIXIN_NOT_REPLACEABLE, v1.1.0 gate stage 3): every native-mixin
+target must appear in the build's replaceable-function index
+(functions.json), and `load_with_conditions` is not in it — it sits
+in sunrise_client_lib, a crate below the game crate, whose only
+indexed functions are the #[replaceable]-marked ones, and no
+MotionResources function is indexed at all. The pin-route audit had
+verified the target in internals.json, a different index (staged
+signatures); presence there does not make a function copyable.
+Verified against the pin's functions.json copy: of all 26 mixin
+targets in the shipped manifest, movement-table was the only one
+absent. The one indexed caller further up,
+`sunrise_client::game::resource_load::gameplay_tables`, was not
+taken: GameplayTables' fields are pub(super), so helper reach from
+a patch copy is not desk-verifiable, and its body (thread::scope,
+closures, `?` throughout) is the documented
+E_UNSUPPORTED_CONTROL_FLOW risk class for RETURN copies. The entry
+sits in sunrise-quarantine.toml in its retargeted form; the
+movement-apply support module and both helpers stay in the shipped
+manifest, ready for the pin where upstream indexes or marks the
+motion load path (the reach ask is #5934; the functions-index gap
+for the load path is the same family). Until then the pure
+movement registry stays callable and inert on Sunrise.
