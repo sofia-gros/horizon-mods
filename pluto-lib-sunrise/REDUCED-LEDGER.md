@@ -539,3 +539,32 @@ on LevelRef or ServerHost), `brush_block` and
 `brush_fallback_sound` (no brush surface in mod_api at all; the
 game-side brush queue is not callable from this crate and its
 flush, `pluto-brush-flush`, is quarantined above).
+
+## Addendum 2026-11-29 - client resource backend (audit A14): no route at pin ba1f24e4
+
+The pure resource loader's client backend (`ResourceManagerHelper::
+read_client_resource` / `read_client_image`) stays uninstalled on
+Sunrise: the readers keep answering None. Contract check at the pin
+found no host surface that can serve the contract — arbitrary
+`assets/<namespace>/<path>` byte reads over the merged pack view at
+any time, plus decoded RGBA for `textures/...png`:
+
+- No host trait offers a raw resource read (checked the vocab host
+  traits and `ClientReloadHost`, vocab `src/world/phase.rs:306`,
+  which serves published render assets — models, sprites, prepared
+  items — not file bytes).
+- The one asset-reading surface, a reload listener's `prepare`
+  context (vocab `src/client/client_reload.rs:44-61`), is scoped to
+  a single `FileToIdConverter` directory per listener, and a
+  converter requires a non-empty directory (vocab
+  `src/content/file_to_id_converter.rs`: an empty directory is
+  invalid), so no listener can see the whole merged view; it is
+  also prepare-time only, and no PNG decode surface exists for the
+  image half.
+
+Upstream-gap candidate (not filed): a client merged-view resource
+read on a host trait — bytes for an arbitrary asset path, and a
+decoded-image read for textures — usable outside reload prepare.
+When such a surface ships, install the backend with
+`set_client_resource_backend` from the bridge's client reload hook
+and delete this entry.
