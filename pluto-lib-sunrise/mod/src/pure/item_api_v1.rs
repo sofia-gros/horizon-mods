@@ -357,6 +357,23 @@ impl ItemUseRegistry {
     }
 }
 
+/// Every item with a registered use, per-item or per-stack, in sorted
+/// order: the bridge attaches its item Part to exactly these items at
+/// registration time, so the game asks the Part only where an answer
+/// can exist.
+pub(crate) fn use_registry_items() -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    if let Ok(all) = ITEM_USES.lock() {
+        items.extend(all.iter().flatten().map(|(item, _)| item.clone()));
+    }
+    if let Ok(all) = STACK_USES.lock() {
+        items.extend(all.iter().flatten().map(|(item, _)| item.clone()));
+    }
+    items.sort();
+    items.dedup();
+    items
+}
+
 /// The use time the game should use for `item`: the registered one, else the game's own.
 pub(crate) fn use_duration(item: &str, game_default: i32) -> i32 {
     ItemUseRegistry::get(item).map_or(game_default, |behavior| behavior.use_time)
@@ -630,6 +647,21 @@ mod tests {
         assert_eq!(use_animation("test:other"), None);
         ItemUseRegistry::register(Identifier::new("test", "wheel").unwrap(), ItemUse::new(10, UseAction::Drink).food(4, 0.5));
         assert_eq!(ItemUseRegistry::get("test:wheel"), Some(ItemUse::new(10, UseAction::Drink).food(4, 0.5)));
+    }
+
+    #[test]
+    fn use_registry_items_lists_per_item_and_per_stack_registrations_once() {
+        ItemUseRegistry::register(Identifier::new("test", "listed_plain").unwrap(), ItemUse::new(20, UseAction::Block));
+        ItemUseRegistry::register_stack(Identifier::new("test", "listed_stack").unwrap(), StackUse::new(UseAction::Bow));
+        // The same item in both maps (against the documented either/or)
+        // still lists once.
+        ItemUseRegistry::register(Identifier::new("test", "listed_stack").unwrap(), ItemUse::new(5, UseAction::None));
+        let items = use_registry_items();
+        assert!(items.contains(&"test:listed_plain".to_string()));
+        assert_eq!(items.iter().filter(|item| *item == "test:listed_stack").count(), 1);
+        let mut sorted = items.clone();
+        sorted.sort();
+        assert_eq!(items, sorted, "the bridge attaches in a stable order");
     }
 
     #[test]
