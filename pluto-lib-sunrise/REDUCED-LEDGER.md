@@ -505,3 +505,37 @@ check --lib` clean and `cargo +1.99.1 test --lib` in `mod/` — 373
 passed, 0 failed (agent-side, private target dir). The package gate
 (`cargo sunrise-mod check`) is PC-side and was not run for this
 change.
+
+## Addendum 2026-11-29 — WorldOps A9 remainder connected via the bridge
+
+The mock audit's finding A9 (the WorldOps methods still answering
+trait defaults through the bridge's HostWorld) is connected at the
+same pin **ba1f24e4ad41** through mod_api, in `mod/src/hooks.rs`
+only; the public API is unchanged. Connected: `light`
+(`LevelRef::brightness` for the Block and Sky layers),
+`random_float` (`LevelRef::with_random`, the level's live
+`Level.getRandom` stream), `break_block`
+(`LevelRef::destroy_block`, drops spawned in the level),
+`summon_entity` (`LevelRef::summon`, the new entity's network id),
+`explode` (`LevelRef::explode` with default settings),
+`send_particles` (`LevelRef::send_particles` by registered
+particle key), `block_entity_data` (the block entity handle's
+`data`, saved without identity/position metadata) and
+`merge_block_entity_data` (the handle's `merge_data`, which loads,
+marks changed and sends the block update). `set_block_state_queued`
+is connected as an immediate write: this bridge queues no block
+actions (a break lands at once), so the write still lands after any
+break asked for earlier in the same callback, which is the ordering
+the method exists to guarantee.
+
+Four methods stay at their defaults — no mod_api surface serves
+them at the pin, so they are upstream-gap material, not bridge
+work: `schedule_block_tick` (scheduling exists only on the
+LevelWriteHost handed to Part dispatches; `LevelRef::block_tick`
+runs a block's tick now, with no delay or block name, and the pure
+pending-tick queue has no drain seam this crate can reach),
+`use_block` (no use re-dispatch — `useItemOn`/`useWithoutItem` —
+on LevelRef or ServerHost), `brush_block` and
+`brush_fallback_sound` (no brush surface in mod_api at all; the
+game-side brush queue is not callable from this crate and its
+flush, `pluto-brush-flush`, is quarantined above).

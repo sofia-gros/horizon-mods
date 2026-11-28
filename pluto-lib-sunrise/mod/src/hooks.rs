@@ -761,6 +761,96 @@ impl WorldOps for HostWorld {
         let Some(tag) = mod_api::__private::tag_key(&tag_id) else { return false };
         host.tags().block_in_tag(block, tag.typed::<mod_api::BlockKey>()).unwrap_or(false)
     }
+
+    fn light(&mut self, dimension: &str, pos: block_entity_api_v1::BlockPos) -> Option<(u8, u8)> {
+        let host = self.0.get();
+        let level = host.level(dimension)?;
+        let block = level.brightness(host, mod_api::LightLayer::Block, pos)?;
+        let sky = level.brightness(host, mod_api::LightLayer::Sky, pos)?;
+        Some((block.clamp(0, 15) as u8, sky.clamp(0, 15) as u8))
+    }
+
+    fn random_float(&mut self, dimension: &str) -> Option<f32> {
+        let host = self.0.get();
+        let level = host.level(dimension)?;
+        level.with_random(host, |random| random.next_float())
+    }
+
+    fn break_block(&mut self, dimension: &str, pos: block_entity_api_v1::BlockPos, drop: bool) -> bool {
+        let host = self.0.get();
+        let Some(level) = host.level(dimension) else { return false };
+        // The game's own destroy path (`Level.destroyBlock`), drops rolled without a
+        // tool; `collect` false spawns the drops in the level, as the contract's drops
+        // are the level's own. Ok(None) is the host's "nothing broke".
+        matches!(level.destroy_block(host, pos, drop, None, None, false), Ok(Some(_)))
+    }
+
+    fn set_block_state_queued(&mut self, dimension: &str, pos: block_entity_api_v1::BlockPos, state: &str) -> bool {
+        // This bridge queues no block actions — a break lands at once through
+        // destroy_block above — so a queued write is an immediate write here, and
+        // still lands after any break asked for earlier in the same callback, which
+        // is the ordering this method exists to guarantee.
+        self.set_block_state(dimension, pos, state)
+    }
+
+    fn block_entity_data(&mut self, dimension: &str, pos: block_entity_api_v1::BlockPos) -> Option<NbtCompound> {
+        let host = self.0.get();
+        let level = host.level(dimension)?;
+        let entity = host.block_entity(level, pos)?;
+        entity.data(host).map(|compound| compound_from_tag(&compound))
+    }
+
+    fn merge_block_entity_data(&mut self, dimension: &str, pos: block_entity_api_v1::BlockPos, data: &NbtCompound) -> bool {
+        let host = self.0.get();
+        let Some(level) = host.level(dimension) else { return false };
+        let Some(entity) = host.block_entity(level, pos) else { return false };
+        entity.merge_data(host, compound_to_tag(data)).unwrap_or(false)
+    }
+
+    fn summon_entity(&mut self, dimension: &str, kind: &str, pos: [f64; 3], nbt: &NbtCompound) -> Option<u32> {
+        let host = self.0.get();
+        let level = host.level(dimension)?;
+        let entity = level.summon(host, kind, pos, compound_to_tag(nbt)).ok()??;
+        Some(entity.id())
+    }
+
+    fn explode(&mut self, dimension: &str, center: [f64; 3], radius: f32, fire: bool, interaction: world_api_v1::ExplosionInteraction) -> bool {
+        // A centre or radius the game would refuse is refused here instead of sent
+        // (the canonical adapter's bounds, kept identical).
+        if !center.iter().all(|value| value.is_finite() && value.abs() <= 30_000_000.0) || !radius.is_finite() || radius <= 0.0 || radius > 32.0 {
+            return false;
+        }
+        let host = self.0.get();
+        let Some(level) = host.level(dimension) else { return false };
+        let interaction = match interaction {
+            world_api_v1::ExplosionInteraction::Keep => mod_api::ExplosionInteraction::None,
+            world_api_v1::ExplosionInteraction::Block => mod_api::ExplosionInteraction::Block,
+            world_api_v1::ExplosionInteraction::Tnt => mod_api::ExplosionInteraction::Tnt,
+        };
+        level.explode(host, None, center, radius, fire, interaction, mod_api::ExplosionSettings::default()).is_ok()
+    }
+
+    fn send_particles(&mut self, dimension: &str, particle: &str, data: &crate::pure::particle_api_v1::ParticleData, at: [f64; 3], spread: [f64; 3], speed: f64, count: i32) -> bool {
+        let host = self.0.get();
+        let Some(level) = host.level(dimension) else { return false };
+        let Some(id) = mod_api::Identifier::parse_namespaced(particle) else { return false };
+        let Some(key) = mod_api::__private::particle_key(&id) else { return false };
+        // The spawn's own data has no channel in the host call (its `state` argument is
+        // a block state's sprite, which neither Plain nor a fluid stack is), so a fluid
+        // spawn is sent by name like any other, as the canonical adapter sends it.
+        let _ = data;
+        let options = mod_api::ParticleOptions::simple(key);
+        level.send_particles(host, &options, None, at, spread, speed, count)
+    }
+
+    // Deliberately left at the trait defaults — no mod_api surface serves them at
+    // pin ba1f24e4ad41 (see the REDUCED-LEDGER addendum for A9):
+    // - schedule_block_tick: scheduling exists only on the LevelWriteHost handed to
+    //   Part dispatches; LevelRef::block_tick runs a block's tick now, with no delay.
+    // - use_block: no use re-dispatch (useItemOn/useWithoutItem) on LevelRef/ServerHost.
+    // - brush_block / brush_fallback_sound: no brush surface in mod_api at all; the
+    //   game-side brush queue is not callable from this crate and its flush is
+    //   quarantined in the reduced build.
 }
 
 const PLUTO_MOD_ID: &str = "pluto_lib";
