@@ -8,6 +8,7 @@
 mod exports;
 mod block_part;
 mod hooks;
+mod item_part;
 mod parts;
 pub mod pure;
 

@@ -80,11 +80,69 @@ pub struct IndestructibleContext {
     pub custom_data: super::base::NbtCompound,
 }
 
+/// The bar drawn under an item stack: whether it shows, how full it is and its
+/// colour (Minecraft: the bar `ItemStack.isBarVisible`, `Item.getBarWidth` and
+/// `Item.getBarColor` decide). The game draws the filled fraction in thirteen
+/// steps; the fraction is the decision, the steps are the game's drawing detail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemBar {
+    /// Whether the bar is drawn at all; a hidden bar ignores `fill` and `color`.
+    pub visible: bool,
+    /// The filled fraction of the bar, 0.0 (empty) to 1.0 (full); a fraction
+    /// outside the range is clamped when the bar is drawn.
+    pub fill: f32,
+    /// The filled bar's colour as `0xRRGGBB`.
+    pub color: u32,
+}
+
+impl ItemBar {
+    /// A visible bar filled to `fill` (0.0 to 1.0) in `color` (`0xRRGGBB`).
+    pub fn new(fill: f32, color: u32) -> Self { Self { visible: true, fill, color } }
+
+    /// No bar at all: the answer that hides the bar the game would show.
+    pub fn hidden() -> Self { Self { visible: false, fill: 0.0, color: 0 } }
+
+    /// The same bar with another colour (`0xRRGGBB`).
+    pub fn with_color(mut self, color: u32) -> Self { self.color = color; self }
+
+    /// The same bar filled to another fraction.
+    pub fn with_fill(mut self, fill: f32) -> Self { self.fill = fill; self }
+
+    /// The host's bar form: a width out of thirteen steps and an `0xRRGGBB`
+    /// colour. Kept here so every bridge converts the same way; the step
+    /// round-trip is exact for every width the host can name.
+    pub(crate) fn from_bar_width(width: i32, color: u32) -> Self {
+        Self { visible: true, fill: width as f32 / 13.0, color }
+    }
+
+    /// This bar's width out of thirteen steps, the host's drawing form.
+    pub(crate) fn bar_width(&self) -> i32 {
+        (self.fill.clamp(0.0, 1.0) * 13.0).round() as i32
+    }
+}
+
+/// A per-stack item bar query (Minecraft: `ItemStack.isBarVisible`, `Item.getBarWidth`
+/// and `Item.getBarColor` — the small bar drawn under the stack wherever the game
+/// shows one): which bar, if any, the stack shows. The game asks each frame a stack
+/// is drawn, so the callback must be cheap and safe to invoke from the drawing path.
+#[derive(Clone, Debug)]
+pub struct ItemBarContext {
+    pub item: String,
+    /// The stack being drawn, with its damage, max damage and custom data.
+    pub stack: StackData,
+    /// The bar the game itself gives this stack — its damage bar, or a bundle's
+    /// fullness already applied — before any registered answer; None when the game
+    /// shows no bar. An answer that only recolours or hides reads this instead of
+    /// recomputing the game's own durability ramp.
+    pub vanilla: Option<ItemBar>,
+}
+
 type Mask = Arc<dyn Fn(&EnderMaskContext) -> Option<bool> + Send + Sync>;
 type MaxStackSize = Arc<dyn Fn(&MaxStackSizeContext) -> Option<u32> + Send + Sync>;
 type Enchantability = Arc<dyn Fn(&EnchantabilityContext) -> Option<i32> + Send + Sync>;
 type ToolAction = Arc<dyn Fn(&ToolActionContext) -> Option<bool> + Send + Sync>;
 type Indestructible = Arc<dyn Fn(&IndestructibleContext) -> Option<bool> + Send + Sync>;
+type Bar = Arc<dyn Fn(&ItemBarContext) -> Option<ItemBar> + Send + Sync>;
 /// Item extension behavior. None from a callback preserves the native answer.
 #[derive(Clone)]
 pub struct ItemBehavior {
@@ -94,9 +152,10 @@ pub struct ItemBehavior {
     enchantability: Option<Enchantability>,
     tool_action: Option<ToolAction>,
     indestructible: Option<Indestructible>,
+    bar: Option<Bar>,
 }
 impl ItemBehavior {
-    pub fn new(item: Identifier) -> Self { Self { item, mask: None, max_stack_size: None, enchantability: None, tool_action: None, indestructible: None } }
+    pub fn new(item: Identifier) -> Self { Self { item, mask: None, max_stack_size: None, enchantability: None, tool_action: None, indestructible: None, bar: None } }
     /// Explicit false disables even a native mask; None delegates to native.
     pub fn is_ender_mask(mut self, callback: impl Fn(&EnderMaskContext) -> Option<bool> + Send + Sync + 'static) -> Self {
         self.mask = Some(Arc::new(callback)); self
@@ -120,6 +179,11 @@ impl ItemBehavior {
     /// to the item's own behaviour. Only a true answer changes anything.
     pub fn indestructible(mut self, callback: impl Fn(&IndestructibleContext) -> Option<bool> + Send + Sync + 'static) -> Self {
         self.indestructible = Some(Arc::new(callback)); self
+    }
+    /// The bar drawn under a stack of this item (see [`ItemBarContext`]); None keeps the
+    /// game's own bar, and a hidden [`ItemBar`] hides it.
+    pub fn bar(mut self, callback: impl Fn(&ItemBarContext) -> Option<ItemBar> + Send + Sync + 'static) -> Self {
+        self.bar = Some(Arc::new(callback)); self
     }
 }
 fn registry() -> &'static Mutex<HashMap<String, ItemBehavior>> {
@@ -160,6 +224,25 @@ pub(crate) fn can_perform_action(context: &ToolActionContext) -> Option<bool> {
 pub(crate) fn indestructible(context: &IndestructibleContext) -> Option<bool> {
     let callback = registry().lock().ok()?.get(&context.item)?.indestructible.clone()?;
     callback(context)
+}
+
+pub(crate) fn item_bar(context: &ItemBarContext) -> Option<ItemBar> {
+    let callback = registry().lock().ok()?.get(&context.item)?.bar.clone()?;
+    callback(context)
+}
+
+/// Cheap bridge preflight: whether a bar callback is registered for `item`, so a
+/// bridge can skip building the context for items nobody gave a bar.
+pub(crate) fn has_bar(item: &str) -> bool {
+    registry().lock().ok().is_some_and(|items| items.get(item).is_some_and(|behavior| behavior.bar.is_some()))
+}
+
+/// The items that registered a bar callback. Bridges whose host attaches a
+/// part per item at registration time drain this list; the callback itself is
+/// only ever reached through [`item_bar`].
+pub(crate) fn bar_items() -> Vec<String> {
+    let Ok(items) = registry().lock() else { return Vec::new() };
+    items.values().filter(|behavior| behavior.bar.is_some()).map(|behavior| behavior.item.to_string()).collect()
 }
 
 #[cfg(test)]
@@ -240,5 +323,44 @@ mod tests {
         assert_eq!(indestructible(&context), Some(true));
         context.item = "indestructible_test:other".into();
         assert_eq!(indestructible(&context), None, "unregistered items delegate");
+    }
+
+    #[test]
+    fn bar_answers_replace_hide_and_delegate() {
+        use crate::pure::base::Nbt;
+        ItemBehaviors::register(ItemBehavior::new(Identifier::parse("bar_test:gauge").unwrap())
+            .bar(|context| {
+                let Some(Nbt::Int(charge)) = context.stack.custom_data.get("charge") else { return None };
+                if *charge <= 0 { return Some(ItemBar::hidden()); }
+                Some(ItemBar::new(*charge as f32 / 100.0, 0x3F76E4))
+            })).unwrap();
+        let context = |charge: Option<i32>| {
+            let mut stack = StackData { item: "bar_test:gauge".into(), ..Default::default() };
+            if let Some(charge) = charge { stack.custom_data.insert("charge".into(), Nbt::Int(charge)); }
+            ItemBarContext { item: "bar_test:gauge".into(), stack, vanilla: Some(ItemBar::from_bar_width(13, 0x00FF00)) }
+        };
+        assert_eq!(item_bar(&context(Some(50))), Some(ItemBar::new(0.5, 0x3F76E4)), "a charged gauge shows its own bar");
+        assert_eq!(item_bar(&context(Some(0))), Some(ItemBar::hidden()), "an empty gauge hides the game's bar");
+        assert_eq!(item_bar(&context(None)), None, "a stack without a charge reading delegates");
+        let mut other = context(Some(50));
+        other.item = "bar_test:other".into();
+        assert_eq!(item_bar(&other), None, "unregistered items delegate");
+        assert!(has_bar("bar_test:gauge"));
+        assert!(!has_bar("bar_test:other"));
+        ItemBehaviors::register(ItemBehavior::new(Identifier::parse("bar_test:plain").unwrap())).unwrap();
+        assert!(bar_items().iter().any(|item| item == "bar_test:gauge"), "the drain lists bar items");
+        assert!(!bar_items().iter().any(|item| item == "bar_test:plain"), "the drain skips registered items without a bar");
+        // an answer that only recolours keeps the game's own fill
+        let vanilla = context(Some(50)).vanilla.unwrap();
+        assert_eq!(vanilla.with_color(0xFF0000), ItemBar { visible: true, fill: 1.0, color: 0xFF0000 });
+    }
+
+    #[test]
+    fn bar_width_steps_round_trip_and_clamp() {
+        for width in 0..=13 { assert_eq!(ItemBar::from_bar_width(width, 0x112233).bar_width(), width); }
+        assert_eq!(ItemBar::new(0.5, 0).bar_width(), 7, "half of thirteen steps rounds to 7");
+        assert_eq!(ItemBar::new(1.5, 0).bar_width(), 13, "an over-full fraction clamps to full");
+        assert_eq!(ItemBar::new(-0.5, 0).bar_width(), 0, "a negative fraction clamps to empty");
+        assert_eq!(ItemBar::hidden().with_fill(0.75), ItemBar { visible: false, fill: 0.75, color: 0 });
     }
 }

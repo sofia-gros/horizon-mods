@@ -37,6 +37,7 @@ pub fn register_parts(registrar: &mut dyn mod_api::Registrar) {
     register_block_entities(registrar);
     register_menus(registrar);
     crate::block_part::register_parts(registrar);
+    crate::item_part::register_parts(registrar);
 }
 
 // ---- Block entities ----
