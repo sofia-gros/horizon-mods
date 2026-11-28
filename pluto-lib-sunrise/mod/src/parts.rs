@@ -342,7 +342,9 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
         // signal watch reads the level through the host, which the scope lends
         // only between view loans: first learn where the entity lives and what
         // it is (the pure dispatches resolve by the entity's type id, as the
-        // view names it).
+        // view names it). The host borrow comes after the commit loan closes,
+        // so a queued client sync is carried out of that loan.
+        let mut sync = None;
         let mut prepared = None;
         event.subject.with_view(|view| {
             let snapshot = Snapshot {
@@ -379,8 +381,24 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
             return;
         }
         event.subject.with_view(|mut view| {
+            // What clients are sent of this entity is its type's update tag,
+            // and nothing refreshes their copy on its own: if the pass changed
+            // the tag, queue the host's block update, or clients keep drawing
+            // the snapshot they were last sent (a delivered pipe item shuttling
+            // in place forever). The tag is a pure function of the data, so
+            // unchanged data cannot have changed it and idle ticks pay nothing
+            // for the comparison.
+            let tag_changed = data != snapshot.data
+                && block_entity_api_v1::update_tag(&entity_id, &data)
+                    != block_entity_api_v1::update_tag(&entity_id, &snapshot.data);
             snapshot.commit(&mut view, &data, &items);
+            if tag_changed {
+                sync = Some(view.handle());
+            }
         });
+        if let Some(entity) = sync {
+            let _ = entity.sync(event.subject.host());
+        }
     }
 
     fn block_entity_client_tick(&self, event: &mut mod_api::BlockEntityClientTickEvent<'_>) {
