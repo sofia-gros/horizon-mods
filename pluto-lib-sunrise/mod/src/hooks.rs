@@ -692,9 +692,15 @@ impl PlayerOps for HostOps {
     fn stop_use(&mut self, _player: u128) -> bool {
         // No mod_api surface ends a use without running its release: LivingRef
         // offers release_using_item (release_use above) but no stop_using_item,
-        // at the pin or on upstream main, and the game-side use-stop queue is
-        // not callable from the bridge. See the A3 record in STATUS.md of the
-        // sunrise-connect-playerops lane.
+        // at the pin or on upstream main. The game-side use-stop queue
+        // (pluto_use_stop_access) exists and its flush applies a queued stop,
+        // but the flush and the creature-tick injection that calls it are
+        // quarantined out of the shipped manifest (sunrise-quarantine.toml),
+        // so nothing would apply a request queued from here — answering true
+        // would promise an end no seam lands. The bridge stays at the
+        // default until the flush is woven. See the A3 record in STATUS.md
+        // of the sunrise-connect-playerops lane and the wave-2 tranche-2
+        // record.
         false
     }
 
@@ -711,13 +717,31 @@ impl PlayerOps for HostOps {
         living.swing(host, hand, true)
     }
 
-    fn broadcast_item_break(&mut self, _player: u128, _slot: entity_events_v1::StackSlot, _stack: &player_api::StackData) -> bool {
+    fn broadcast_item_break(&mut self, player: u128, slot: entity_events_v1::StackSlot, stack: &player_api::StackData) -> bool {
         // No mod_api surface runs ServerPlayer.onEquippedItemBroken for a
         // stack the caller already broke: the game's player_equipment_broke is
         // reached only from its own wear paths, at the pin or on upstream
-        // main. See the A3 record in STATUS.md of the
+        // main. So the broadcast is queued in the shared crate
+        // (pluto_api::player_requests), in plain data, and the game's
+        // player-animate flush — woven and called from the break-completion
+        // return and the player tick — plays it for the acting player
+        // through that same handling, with the stack rebuilt from its key
+        // (the handling reads only the stack's item: the statistic, the
+        // break sound, the crumbs). See the A3 record in STATUS.md of the
         // sunrise-connect-playerops lane.
-        false
+        let host = self.host();
+        if host.player(player).is_none() {
+            return false;
+        }
+        let slot = match slot {
+            entity_events_v1::StackSlot::MainHand => pluto_api::player_requests::BreakSlot::MainHand,
+            entity_events_v1::StackSlot::OffHand => pluto_api::player_requests::BreakSlot::OffHand,
+            entity_events_v1::StackSlot::Head => pluto_api::player_requests::BreakSlot::Head,
+            entity_events_v1::StackSlot::Chest => pluto_api::player_requests::BreakSlot::Chest,
+            entity_events_v1::StackSlot::Legs => pluto_api::player_requests::BreakSlot::Legs,
+            entity_events_v1::StackSlot::Feet => pluto_api::player_requests::BreakSlot::Feet,
+        };
+        pluto_api::player_requests::queue_item_break(player, slot, &stack.item, stack.count)
     }
 
     fn attribute_value(&mut self, player: u128, attribute: &str) -> Option<f64> {

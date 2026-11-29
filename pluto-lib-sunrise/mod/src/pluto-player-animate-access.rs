@@ -1,7 +1,9 @@
 // Transport for a mod's request to move a named player's arm or broadcast that their stack broke: the
 // API side queues the request (the mod-facing host has no swing or break-broadcast call; the game's own
 // swing and break handling live inside the game), and the game's break-completion seam and player-tick
-// seam play the queued requests for the player acting then (see pluto-player-animate-flush).
+// seam play the queued requests for the player acting then (see pluto-player-animate-flush). Break
+// broadcasts the bridge itself queues arrive through the shared crate's queue
+// (pluto_api::player_requests), which take_for_player drains alongside this module's own.
 use std::sync::Mutex;
 
 /// One queued arm swing, in plain data: the player to swing, and which arm.
@@ -63,6 +65,28 @@ pub fn take_for_player(player: u128) -> (Vec<SwingRequest>, Vec<BreakRequest>) {
             std::mem::take(&mut *queue).into_iter().partition(|request| request.player == player);
         breaks = mine;
         *queue = rest;
+    }
+    // The bridge's own break broadcasts arrive through the shared crate's
+    // queue (pluto_api::player_requests): the mod API's host surface has
+    // no break-broadcast call, so the bridge cannot queue them here
+    // directly. They play after this game's own queue, in their request
+    // order; the stack is rebuilt from its key and count, as the game's
+    // own stack construction reads no registry and the break handling
+    // reads only the stack's item.
+    for queued in pluto_lib::pluto_api::player_requests::take_item_breaks_for(player) {
+        let slot = match queued.slot {
+            pluto_lib::pluto_api::player_requests::BreakSlot::MainHand => mod_api::EquipmentSlot::MainHand,
+            pluto_lib::pluto_api::player_requests::BreakSlot::OffHand => mod_api::EquipmentSlot::OffHand,
+            pluto_lib::pluto_api::player_requests::BreakSlot::Head => mod_api::EquipmentSlot::Head,
+            pluto_lib::pluto_api::player_requests::BreakSlot::Chest => mod_api::EquipmentSlot::Chest,
+            pluto_lib::pluto_api::player_requests::BreakSlot::Legs => mod_api::EquipmentSlot::Legs,
+            pluto_lib::pluto_api::player_requests::BreakSlot::Feet => mod_api::EquipmentSlot::Feet,
+        };
+        breaks.push(BreakRequest {
+            player,
+            slot,
+            stack: crate::items::ItemStack::new(&queued.item, queued.count),
+        });
     }
     (swings, breaks)
 }

@@ -1,6 +1,7 @@
 //! Host-independent Creative, item-use and experimental world-fluid APIs for native mods.
 pub mod creative;
 pub mod entity_requests;
+pub mod player_requests;
 pub mod item;
 pub mod lifecycle;
 pub mod resources;
