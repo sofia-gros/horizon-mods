@@ -976,6 +976,14 @@ pub(crate) fn press(block: &str, pos: BlockPos, id: i32, data: &mut NbtCompound,
     }
 }
 
+/// Whether the block's window has a button callback at all: the server asks
+/// the menu's owner to accept a button id before [`press`] runs (only an
+/// accepted id reaches it), and a window with no button callback has no
+/// ids to accept.
+pub(crate) fn has_button_handler(block: &str) -> bool {
+    ScreenHandlerRegistry::get(block).is_some_and(|h| h.button.is_some())
+}
+
 /// Asks the window's slot rule; leaves `may_place` and `max_stack` as they are if it has none.
 /// A ghost slot's `max_stack` is then capped at 1 (its `may_place` is the rule's own answer).
 pub(crate) fn slot_rules(block: &str, slot: usize, item: &str, count: u32, may_place: &mut bool, max_stack: &mut u32) {
@@ -1418,6 +1426,17 @@ mod tests {
         assert!(press("test:tank_button", [0; 3], 1, &mut data, &mut items, &mut carried, &mut None));
         let tank = crate::pure::block_entity_api_v1::read_fluid(&data, 0).expect("the button filled the tank");
         assert_eq!((tank.fluid.to_string().as_str(), tank.amount), ("minecraft:water", 250));
+    }
+
+    #[test]
+    fn a_window_with_a_button_callback_reports_one_and_others_do_not() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:button_window").unwrap(), ScreenLayout::new(176.0, 166.0)).on_button(|_| {}),
+        );
+        ScreenHandlerRegistry::register(ScreenHandlerType::new(Identifier::parse("test:buttonless_window").unwrap(), ScreenLayout::new(176.0, 166.0)));
+        assert!(has_button_handler("test:button_window"), "the server may accept this window's button ids");
+        assert!(!has_button_handler("test:buttonless_window"), "a window with no button callback accepts none");
+        assert!(!has_button_handler("test:none"));
     }
 
     #[test]

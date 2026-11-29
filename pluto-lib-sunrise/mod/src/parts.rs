@@ -738,6 +738,7 @@ fn menu_subscribed(key: &str) -> &'static [Option<mod_api::HookId>] {
     ];
     if screen_handler_api_v1::ScreenHandlerRegistry::get(key).is_some() {
         ids.push(mod_api::hook_ids::menu_button);
+        ids.push(mod_api::hook_ids::menu_button_valid);
         ids.push(mod_api::hook_ids::menu_slot_rules);
     }
     Box::leak(ids.into_boxed_slice())
@@ -829,6 +830,21 @@ impl mod_api::MenuPart for PlutoMenuPart {
             // A ghost slot's sample is data, never a stack: a click the slot
             // dispatch did not claim (a mode with no slot action — clone,
             // drag, pick-all) must not fall to the engine's stack moving.
+            mod_api::Flow::Cancel
+        } else {
+            mod_api::Flow::Continue
+        }
+    }
+
+    /// The server asks the menu's owner to accept a button id before
+    /// `menu_button` runs, and drops the press silently when nobody does
+    /// (the host's `menu_button_valid` contract: only an accepted id
+    /// reaches `menu_button`). The ids are the window's own — its client
+    /// click handler chose them — so a window with a button callback
+    /// accepts; its callback ignores ids it does not know. Without this,
+    /// every button of every PlutoLib window is dead on the server.
+    fn menu_button_valid(&self, _host: &dyn mod_api::Host, _event: &mut mod_api::MenuButtonValidEvent<'_>) -> mod_api::Flow {
+        if screen_handler_api_v1::has_button_handler(&self.key) {
             mod_api::Flow::Cancel
         } else {
             mod_api::Flow::Continue
