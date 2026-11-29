@@ -2832,30 +2832,57 @@ pub(crate) fn register_commands(event: &mut mod_api::RegisterCommandsEvent<'_>) 
     }
 }
 
-pub(crate) fn input_key(event: &mut mod_api::InputKeyEvent<'_>) {
+pub(crate) fn input_key(host: &mut dyn mod_api::ClientHost, event: &mut mod_api::InputKeyEvent<'_>) {
     if !player_api::key_heard() {
         return;
     }
-    // The Horizon body named the acting player and ran under the host scopes;
-    // the client host adapters are L6's, so the press is reported without a
-    // player (a value the Horizon shape also produced when nobody was acting).
-    let press = player_api::KeyPress { player: None, key: event.key.to_owned(), pressed: !matches!(event.action, mod_api::KeyAction::Release) };
+    // The client host names the local player: the press is theirs, as the
+    // Horizon body reported its acting player. A press with no local
+    // player (a menu screen before a world loads) names none, a value the
+    // pure shape also produces when nobody was acting.
+    let player = host.local_player().map(|player| player_api::ServerPlayer { uuid: player.uuid(), name: player.name(host).unwrap_or_default().to_string() });
+    let press = player_api::KeyPress { player, key: event.key.to_owned(), pressed: !matches!(event.action, mod_api::KeyAction::Release) };
     player_api::key_press(&press);
 }
 
-pub(crate) fn movement_input_update(event: &mut mod_api::MovementInputUpdateEvent<'_>) {
+/// The local player's entity number and the stack they are using, if
+/// any: (-1, None) when the client names no local player. The stack is
+/// read from the hand in use, through the player's own inventory read
+/// (the FOV transport's route); a use the reads cannot describe reads
+/// as no use at all.
+fn local_player_use(host: &dyn mod_api::ClientHost) -> (i32, Option<player_api::StackData>) {
+    let Some(player) = host.local_player() else { return (-1, None) };
+    let entity = player.entity().id() as i32;
+    let using = (|| {
+        let living = host.living(player.entity())?;
+        let hand = living.used_item_hand(host)?;
+        let slot = match hand {
+            mod_api::Hand::Main => player.selected_slot(host).and_then(|slot| u32::try_from(slot).ok()),
+            mod_api::Hand::Off => Some(40),
+        }?;
+        let stack = player.with_inventory(host, |view| view.get(slot).and_then(|view| view.project()))??;
+        Some(read_stack(&stack))
+    })();
+    (entity, using)
+}
+
+pub(crate) fn movement_input_update(host: &dyn mod_api::ClientHost, event: &mut mod_api::MovementInputUpdateEvent<'_>) {
     // The local player's movement input, after the game read it and before it
-    // applies it. The Horizon body also named the acting entity and the stack
-    // being used; the client host adapters are L6's, so the input runs with
-    // no entity and no stack here.
+    // applies it. The client host names the local player, and their living
+    // read names the hand in use, so the input carries the entity and the
+    // stack being used, as the Horizon body reported them. The used stack
+    // is read from the hand actually in use (the FOV transport's reads):
+    // where the pure shape speaks of the main hand it describes the
+    // Horizon hook, which named no hand; this host names it.
+    let (entity, using) = local_player_use(host);
     let input = entity_events_v1::MovementInput {
-        entity: -1,
+        entity,
         forward: std::cell::Cell::new(event.input.move_vector[1]),
         strafe: std::cell::Cell::new(event.input.move_vector[0]),
         jump: std::cell::Cell::new(event.input.key_presses.jump),
         sneak: std::cell::Cell::new(event.input.key_presses.sneak),
-        using_item: false,
-        using: None,
+        using_item: using.is_some(),
+        using,
     };
     entity_events_v1::movement_input(&input);
     event.input.move_vector[1] = input.forward.get();

@@ -266,13 +266,11 @@ impl mod_api::Hooks for Mod {
     }
 
     fn input_key(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::InputKeyEvent<'_>) {
-        let _ = host;
-        hooks::input_key(event);
+        hooks::input_key(host, event);
     }
 
     fn movement_input_update(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::MovementInputUpdateEvent<'_>) {
-        let _ = host;
-        hooks::movement_input_update(event);
+        hooks::movement_input_update(host, event);
     }
 
     fn compute_fov_modifier(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ComputeFovModifierEvent) {
