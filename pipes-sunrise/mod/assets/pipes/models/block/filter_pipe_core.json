@@ -1,6 +1,11 @@
 {
   "textures": {
-    "pipe": "pipes:block/filter_pipe",
+    "down": "pipes:block/filter_pipe_down",
+    "up": "pipes:block/filter_pipe_up",
+    "north": "pipes:block/filter_pipe_north",
+    "south": "pipes:block/filter_pipe_south",
+    "west": "pipes:block/filter_pipe_west",
+    "east": "pipes:block/filter_pipe_east",
     "particle": "pipes:block/filter_pipe"
   },
   "elements": [
@@ -17,22 +22,22 @@
       ],
       "faces": {
         "down": {
-          "texture": "#pipe"
+          "texture": "#down"
         },
         "up": {
-          "texture": "#pipe"
+          "texture": "#up"
         },
         "north": {
-          "texture": "#pipe"
+          "texture": "#north"
         },
         "south": {
-          "texture": "#pipe"
+          "texture": "#south"
         },
         "west": {
-          "texture": "#pipe"
+          "texture": "#west"
         },
         "east": {
-          "texture": "#pipe"
+          "texture": "#east"
         }
       }
     }

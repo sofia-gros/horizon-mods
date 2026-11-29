@@ -1,6 +1,7 @@
 {
   "textures": {
     "pipe": "pipes:block/filter_pipe",
+    "end": "pipes:block/filter_pipe_up",
     "particle": "pipes:block/filter_pipe"
   },
   "elements": [
@@ -20,7 +21,7 @@
           "texture": "#pipe"
         },
         "up": {
-          "texture": "#pipe"
+          "texture": "#end"
         },
         "north": {
           "texture": "#pipe"

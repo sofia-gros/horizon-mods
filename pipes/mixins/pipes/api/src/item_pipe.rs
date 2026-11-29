@@ -305,13 +305,13 @@ pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mu
     }
 }
 
-/// One tick of a pipe whose faces judge the stacks crossing them (the filter pipe): `cross`
-/// answers, for a face of this pipe and a stack, whether the stack may cross that face — in
-/// through the entry face or out through an exit face, the same answer both ways. A stack
-/// whose entry face refuses it waits in its inbox slot; a stack with no permitted exit waits
-/// too, and one whose exit refuses it mid-ride is re-routed to a permitted exit, bounced back
-/// through its entry face when that face permits it, or held for a retry — never dropped or
-/// voided, exactly as in [`tick`].
+/// One tick of a pipe whose faces judge the stacks leaving them (the filter pipe): `cross`
+/// answers, for a face of this pipe and a stack, whether the stack may LEAVE through that
+/// face — the exit face's own gate, and only the exit's: entry is never judged. A stack
+/// that arrived waits in its inbox slot until some exit permits it; one whose exit refuses
+/// it mid-ride is re-routed to a permitted exit, bounced back through its entry face when
+/// that face permits the outward crossing, or held for a retry — never dropped or voided,
+/// exactly as in [`tick`].
 pub(crate) fn tick_filtered(
     state: &mut PipeState,
     items: &mut Vec<Option<ItemSlot>>,
@@ -324,10 +324,6 @@ pub(crate) fn tick_filtered(
         }
         let Some(held) = items.get_mut(face_index(face)) else { continue };
         let Some(stack) = held.take() else { continue };
-        if !cross(face, &stack) {
-            *held = Some(stack);
-            continue;
-        }
         match choose_exit_with(state, world, face, None, &|exit| cross(exit, &stack)) {
             Some(to) => state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0 }),
             None => *held = Some(stack),

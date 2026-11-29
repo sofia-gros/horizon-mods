@@ -10,7 +10,7 @@
         "north": "true"
       },
       "apply": {
-        "model": "pipes:block/filter_pipe_arm"
+        "model": "pipes:block/filter_pipe_arm_north"
       }
     },
     {
@@ -18,7 +18,7 @@
         "east": "true"
       },
       "apply": {
-        "model": "pipes:block/filter_pipe_arm",
+        "model": "pipes:block/filter_pipe_arm_east",
         "y": 90
       }
     },
@@ -27,7 +27,7 @@
         "south": "true"
       },
       "apply": {
-        "model": "pipes:block/filter_pipe_arm",
+        "model": "pipes:block/filter_pipe_arm_south",
         "y": 180
       }
     },
@@ -36,7 +36,7 @@
         "west": "true"
       },
       "apply": {
-        "model": "pipes:block/filter_pipe_arm",
+        "model": "pipes:block/filter_pipe_arm_west",
         "y": 270
       }
     },
@@ -53,7 +53,7 @@
         "down": "true"
       },
       "apply": {
-        "model": "pipes:block/filter_pipe_arm_up",
+        "model": "pipes:block/filter_pipe_arm_down",
         "x": 180
       }
     }
