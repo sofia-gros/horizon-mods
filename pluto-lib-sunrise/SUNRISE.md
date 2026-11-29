@@ -1517,3 +1517,74 @@ preserving this tree's adjustments. On an SDK bump, also run
   `pluto-reload-registry-access` / `pluto-reload-registry-source`
   interact with the A6 draft's registry-source gap: if they
   re-anchor at integration, that gap narrows to the mod-API side.
+
+## Wave-2 tranche 1 (2026-11-30, branch `v110/integration`): A8 / A4 / A5-remainder / B16
+
+Connection pass over the mock re-audit's remaining groups, at pin
+ba1f24e4ad41. Verification (agent VM, scoped): `cargo check` for
+`mod-pluto_lib` + `pluto-api` clean; `pluto-api` tests 45/45;
+`mod-pluto_lib --lib` 393/393. The two woven game-side modules edited
+below compile only in the native build; they are parse-checked here
+and their type verification is the PC gate's.
+
+- **A8 (BE tick half — connected).** `block_entity_tick` now runs the
+  signal + tick inside `scoped_be` (ticking dimension + ops + world +
+  neighbours + books), as the use/place passes already did;
+  `neighbours_scope` had no other caller and is removed. The
+  block-behaviour half is **proven no-route at this pin**: the
+  generated BlockPart dispatch passes only level + event
+  (`dispatch_random_tick` / `dispatch_tick_block`), `LevelHost` has no
+  `ServerHost` accessor and no dimension accessor, and the ambient
+  scopes all require `&mut dyn ServerHost`. The events do carry
+  `dimension: LevelDimension`, which alone cannot open the scopes.
+  Gap: "BlockPart callbacks receive no server host" — no existing
+  upstream issue found in the lane records; a new filing is needed
+  (not filed by this lane).
+- **A4 (connected).** `leave_ground` / `spin_attack` /
+  `ignite_creeper` have no host call at this pin (the vocab entity
+  surface has none). New shared-crate queue
+  `pluto_api::entity_requests` (the `pluto_api::lifecycle` precedent):
+  the bridge's `HostEntities` queues (dimension, entity) there; the
+  game-side drains in `pluto-entity-push-access` /
+  `pluto-entity-ignite-access` also take from it and apply through
+  their existing paths at the rider synchronisation. Acceptance is
+  the queue's answer, as the pure contract shapes it.
+- **A5 (8 of 10 connected).** `mob_tick` (from `entity_tick_post`,
+  payload built from the host's entity reads, climb state via
+  `LivingRef::is_climbing`); `critical_hit` (the pin's hook, attacker
+  facts from the acting player); `weapon_hit` (inside
+  `living_incoming_damage`, from the causing view — its effects queue
+  for the entity-tick drain; its queued actions have no application
+  path at that read-only stage and are taken and dropped, as the
+  wearer report's actions wait for theirs); `modify_item_damage`
+  (`ItemPart::damage_item`; replacement write-back covers the main
+  inventory — a worn armor piece's replacement has no channel, the
+  old tree's woven wear-access slot has no counterpart);
+  `inventory_tick` (`ItemPart::inventory_tick`, player None as the
+  dispatch names none); `ammo` (`living_get_projectile`, 1:1 onto
+  `AmmoRequest` incl. carried + edits); `using_tick` and `released`
+  (`living_entity_use_item_tick` / `_stop`; the release's `used`
+  cooldown flag has no channel at this pin — the stop hook's only
+  write is its cancellation). Part attachment now also covers every
+  item with any pure item behaviour (new pure `behavior_items()`), so
+  the wear/tick methods reach the items they answer for.
+  **Still no route:** `launched` / `shot` — `arrow_loose` carries only
+  stack + charge + canceled (no player, no projectile, no computed
+  force) and no other shoot telling is woven; `spawned` / `flight` —
+  the game-side pass sources exist (`pluto-projectile-flight-game`,
+  `pluto-projectile-spawn-head`, the access sink) but only the access
+  module is in the manifest, nothing calls `on_spawn`, and nothing
+  installs the sink; connecting them needs manifest module/injection
+  additions with weave-plan verification plus a plain-data transport
+  across `pluto_api` (the facts carry game `ItemStack`s). Both are
+  recorded gaps, not filed by this lane.
+- **B16 (connected).** Both client hooks do receive a `ClientHost`;
+  `lib.rs` no longer discards it. `input_key` names the local player
+  (`host.local_player()`); `movement_input_update` names their entity
+  and the stack in the hand actually in use (the FOV transport's
+  reads) — where the pure shape speaks of the main hand it describes
+  the Horizon hook, which named no hand; this host names it.
+- Pure additions (both editions, same shape): `weapon_hit_heard()`,
+  `behavior_items()`. Horizon tree: the pure additions are mirrored;
+  its bridge already wires `damage_item` (rows #128/#6) and its own
+  row programme owns the remaining bridge wiring there.
