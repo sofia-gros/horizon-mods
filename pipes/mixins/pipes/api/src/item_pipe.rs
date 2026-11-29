@@ -24,13 +24,16 @@
 use crate::common::{face_index, is_item_pipe, stack_from_nbt, stack_to_nbt, EXTRACTION_PIPE, ITEM_PIPE, NAMESPACE};
 use pluto_lib::{
     BlockEntitySignal, BlockEntityTick, BlockEntityType, BlockEntityTypeRegistry, BlockPos, Direction, Identifier,
-    ItemSlot, NeighbourSlot, Neighbours, Nbt, NbtCompound, NbtCompoundExt, SidedAccess, TransferMode,
+    ItemSlot, NeighbourSlot, Neighbours, Nbt, NbtCompound, NbtCompoundExt, SidedAccess, TransferMode, World,
 };
 
 /// Ticks a stack spends inside one pipe before it is delivered onward.
 pub const TRAVEL_TICKS: i32 = 4;
 /// Ticks between two delivery retries of a stack whose exit refused it.
 pub const RETRY_TICKS: i32 = 4;
+/// Failed deliveries of one return ride before the stack drops at the pipe instead:
+/// a refused stack is never held forever.
+pub const RETURN_RETRIES: i32 = 3;
 /// The most stacks one pipe carries at once; a full pipe stops taking more in.
 pub const MAX_TRANSIT: usize = 8;
 /// Ticks between two pulls of an extraction pipe (the classic eight).
@@ -50,6 +53,10 @@ pub struct Transit {
     pub to: Direction,
     pub ticks: i32,
     pub retries: i32,
+    /// A ride back toward the face the stack entered through, after every exit
+    /// refused it (the filter pipe's return flow): it drops at the pipe when the
+    /// way back stays blocked instead of being held forever.
+    pub returning: bool,
 }
 
 /// What a pipe remembers between ticks.
@@ -81,6 +88,7 @@ impl PipeState {
                     to,
                     ticks: entry.get_int("Ticks", 0) as i32,
                     retries: entry.get_int("Retries", 0) as i32,
+                    returning: entry.get_int("Returns", 0) != 0,
                 });
             }
         }
@@ -102,6 +110,7 @@ impl PipeState {
                 entry.insert("To".to_owned(), Nbt::Int(face_index(transit.to) as i32));
                 entry.insert("Ticks".to_owned(), Nbt::Int(transit.ticks));
                 entry.insert("Retries".to_owned(), Nbt::Int(transit.retries));
+                entry.insert("Returns".to_owned(), Nbt::Int(i32::from(transit.returning)));
                 Nbt::Compound(entry)
             })
             .collect();
@@ -122,6 +131,9 @@ pub trait ItemWorld {
     fn insert_at(&mut self, side: Direction, stack: ItemSlot) -> Option<ItemSlot>;
     /// Takes up to `count` items out of `slot` of the container beside the pipe on `side`.
     fn extract_at(&mut self, side: Direction, slot: usize, count: u32) -> Option<ItemSlot>;
+    /// Drops `stack` at the pipe's own position, as an item lying in the world
+    /// (the filter pipe's last resort for a stack that may not leave and cannot go back).
+    fn drop(&mut self, stack: ItemSlot);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,7 +264,7 @@ fn extract_step(state: &mut PipeState, world: &mut dyn ItemWorld, facing: Direct
             continue;
         }
         if let Some(taken) = world.extract_at(source, slot.slot, 1) {
-            state.transit.push(Transit { stack: taken, from: source, to, ticks: TRAVEL_TICKS, retries: 0 });
+            state.transit.push(Transit { stack: taken, from: source, to, ticks: TRAVEL_TICKS, retries: 0, returning: false });
             return;
         }
     }
@@ -273,7 +285,7 @@ pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mu
         let Some(held) = items.get_mut(face_index(face)) else { continue };
         let Some(stack) = held.take() else { continue };
         let to = choose_exit(state, world, face, None).unwrap_or(face);
-        state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0 });
+        state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0, returning: false });
     }
     let mut index = 0;
     while index < state.transit.len() {
@@ -307,11 +319,14 @@ pub fn tick(state: &mut PipeState, items: &mut Vec<Option<ItemSlot>>, world: &mu
 
 /// One tick of a pipe whose faces judge the stacks leaving them (the filter pipe): `cross`
 /// answers, for a face of this pipe and a stack, whether the stack may LEAVE through that
-/// face — the exit face's own gate, and only the exit's: entry is never judged. A stack
-/// that arrived waits in its inbox slot until some exit permits it; one whose exit refuses
-/// it mid-ride is re-routed to a permitted exit, bounced back through its entry face when
-/// that face permits the outward crossing, or held for a retry — never dropped or voided,
-/// exactly as in [`tick`].
+/// face — the exit face's own gate, and only the exit's: entry is never judged. A stack no
+/// exit permits is refused: it rides back toward the face it entered through — drawn like
+/// any other ride, only backwards — and is delivered back to the neighbour it came from;
+/// where there is nothing to ride back to, or the way back stays blocked, it drops at the
+/// pipe. A refused stack is never held forever and never voided. A stack whose exit
+/// permits it but whose delivery fails is re-routed to another permitted exit, bounced
+/// back through its entry face when that face permits the outward crossing, or held for
+/// a retry, exactly as in [`tick`].
 pub(crate) fn tick_filtered(
     state: &mut PipeState,
     items: &mut Vec<Option<ItemSlot>>,
@@ -325,8 +340,16 @@ pub(crate) fn tick_filtered(
         let Some(held) = items.get_mut(face_index(face)) else { continue };
         let Some(stack) = held.take() else { continue };
         match choose_exit_with(state, world, face, None, &|exit| cross(exit, &stack)) {
-            Some(to) => state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0 }),
-            None => *held = Some(stack),
+            Some(to) => state.transit.push(Transit { stack, from: face, to, ticks: TRAVEL_TICKS, retries: 0, returning: false }),
+            None if target(world, face) != Target::None => {
+                // Refused at every exit: ride back toward the entry face. The ride's
+                // origin is the exit the stack would have taken ungated, so the drawing
+                // runs the route backwards; with no other neighbour it starts at the
+                // entry face itself and still reads as in-and-back-out.
+                let from = choose_exit(state, world, face, None).unwrap_or(face);
+                state.transit.push(Transit { stack, from, to: face, ticks: TRAVEL_TICKS, retries: 0, returning: true });
+            }
+            None => world.drop(stack),
         }
     }
     let mut index = 0;
@@ -348,13 +371,27 @@ pub(crate) fn tick_filtered(
                 if let Some(next) = choose_exit_with(state, world, from, Some(to), &|exit| cross(exit, &stack)) {
                     state.transit[index].to = next;
                     state.transit[index].ticks = 1;
-                } else if to != from && cross(from, &stack) && target(world, from) != Target::None {
+                    state.transit[index].returning = false;
+                    index += 1;
+                } else if state.transit[index].returning {
+                    // A return ride whose way back is blocked (or whose entry neighbour
+                    // is gone): a few retries for a momentarily full inbox, then the
+                    // stack drops at the pipe — it is never held forever.
+                    if state.transit[index].retries > RETURN_RETRIES {
+                        let transit = state.transit.remove(index);
+                        world.drop(transit.stack);
+                    } else {
+                        state.transit[index].ticks = RETRY_TICKS;
+                        index += 1;
+                    }
+                } else if cross(from, &stack) && target(world, from) != Target::None {
                     state.transit[index].to = from;
                     state.transit[index].ticks = 1;
+                    index += 1;
                 } else {
                     state.transit[index].ticks = RETRY_TICKS;
+                    index += 1;
                 }
-                index += 1;
             }
         }
     }
@@ -380,6 +417,20 @@ impl ItemWorld for Around {
     fn extract_at(&mut self, side: Direction, slot: usize, count: u32) -> Option<ItemSlot> {
         let (pos, face) = Neighbours::beside(self.pos, side);
         Neighbours::extract_item(pos, face, slot, count)
+    }
+    fn drop(&mut self, stack: ItemSlot) {
+        // The item entity's saved data carries the stack under `Item` in the game's
+        // own stack shape (`id`/`count`); the game writes the position itself.
+        // Outside a tick the host opened the world scope for, there is nowhere to
+        // drop to and the stack stays unspawned.
+        let Some(world) = World::ticking() else { return };
+        let mut item = NbtCompound::new();
+        item.insert("id".to_owned(), Nbt::String(stack.item.to_string()));
+        item.insert("count".to_owned(), Nbt::Int(stack.count as i32));
+        let mut nbt = NbtCompound::new();
+        nbt.insert("Item".to_owned(), Nbt::Compound(item));
+        let centre = [f64::from(self.pos[0]) + 0.5, f64::from(self.pos[1]) + 0.5, f64::from(self.pos[2]) + 0.5];
+        world.summon("minecraft:item", centre, &nbt);
     }
 }
 

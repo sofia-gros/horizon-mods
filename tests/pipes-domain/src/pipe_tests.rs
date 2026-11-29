@@ -10,8 +10,8 @@ use crate::filter_pipe::{self, FaceMode, FilterState, ListMode};
 use crate::fluid_pipe::{self, FlowState};
 use crate::item_pipe::{self, PipeState, Transit};
 use pluto_lib::{
-    with_neighbours, BlockEntitySignal, BlockEntityTick, BlockEntityTypeRegistry, BlockPos, BlockState, Direction,
-    FluidStack, Identifier, ItemSlot, MemoryBlockView, NeighbourOps, NeighbourSlot, NeighbourTank, NbtCompound,
+    with_neighbours, with_ticking_dimension, with_world, BlockEntitySignal, BlockEntityTick, BlockEntityTypeRegistry, BlockPos, BlockState, Direction,
+    FluidStack, Identifier, ItemSlot, MemoryBlockView, MemoryWorldOps, Nbt, NeighbourOps, NeighbourSlot, NeighbourTank, NbtCompound,
     TransferMode,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,6 +90,24 @@ impl SimOps {
         with_neighbours(self, || {
             let mut tick = BlockEntityTick { pos, data: &mut data, items: &mut items };
             filter_pipe::tick_pipe(&mut tick);
+        });
+        self.pipe_data.insert(pos, data);
+        self.pipe_items.insert(pos, items);
+    }
+
+    /// Ticks the filter pipe with the world scope open over `world`, as the host
+    /// opens it around a real ticker: a stack the pipe drops lands in the memory
+    /// world's summon record instead of nowhere.
+    fn tick_filter_dropping(&mut self, pos: BlockPos, world: &mut MemoryWorldOps) {
+        let mut data = self.pipe_data.remove(&pos).expect("filter pipe data");
+        let mut items = self.pipe_items.remove(&pos).expect("filter pipe items");
+        with_ticking_dimension("minecraft:overworld", || {
+            with_world(world, || {
+                with_neighbours(self, || {
+                    let mut tick = BlockEntityTick { pos, data: &mut data, items: &mut items };
+                    filter_pipe::tick_pipe(&mut tick);
+                });
+            });
         });
         self.pipe_data.insert(pos, data);
         self.pipe_items.insert(pos, items);
@@ -545,7 +563,7 @@ fn saved_state_round_trips_through_data() {
     stack.max_damage = Some(250);
     stack.custom_data = custom;
     let state = PipeState {
-        transit: vec![Transit { stack, from: Direction::West, to: Direction::East, ticks: 3, retries: 1 }],
+        transit: vec![Transit { stack, from: Direction::West, to: Direction::East, ticks: 3, retries: 1, returning: true }],
         cursor: 2,
         powered: true,
         clock: 5,
@@ -604,7 +622,7 @@ fn the_registered_types_open_one_inbox_slot_per_face_and_refuse_takes() {
 }
 
 #[test]
-fn a_whitelist_filter_pipe_passes_listed_items_and_holds_the_rest() {
+fn a_whitelist_filter_pipe_passes_listed_items_and_returns_the_rest() {
     let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
     let mut sim = SimOps::default();
     sim.add_chest(west, "minecraft:chest", vec![None]);
@@ -621,14 +639,16 @@ fn a_whitelist_filter_pipe_passes_listed_items_and_holds_the_rest() {
         sim.tick_filter(filter);
     }
     assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "the unlisted item never crossed");
-    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(2), "and it is still waiting in the inbox, not voided");
+    assert_eq!(sim.item_total(west, "minecraft:gold_ingot"), 2, "the refused item rode back to the input chest");
+    assert!(sim.inbox(filter, Direction::West).is_none(), "and it is not left waiting in the inbox");
 }
 
 #[test]
 fn a_blacklist_filter_pipe_refuses_the_listed_items_only() {
     let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
     let mut sim = SimOps::default();
-    sim.add_chest(west, "minecraft:chest", vec![None]);
+    // Two slots: the crossed iron and the returned gold both land in this chest.
+    sim.add_chest(west, "minecraft:chest", vec![None, None]);
     sim.add_filter_pipe(filter, "pipes:filter_pipe");
     sim.add_chest(east, "minecraft:chest", vec![None]);
     sim.set_filter(filter, vec![stack("minecraft:gold_ingot", 1)], [FaceMode::Filter; 6], ListMode::Blacklist);
@@ -640,7 +660,8 @@ fn a_blacklist_filter_pipe_refuses_the_listed_items_only() {
     }
     assert_eq!(sim.item_total(west, "minecraft:iron_ingot"), 1, "the unlisted item crossed");
     assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "the listed item was refused");
-    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(2), "and it waits in its inbox");
+    assert_eq!(sim.item_total(west, "minecraft:gold_ingot"), 2, "and the refused item rode back to the input chest");
+    assert!(sim.inbox(filter, Direction::West).is_none(), "it does not wait in its inbox");
 }
 
 #[test]
@@ -658,7 +679,79 @@ fn a_closed_face_passes_nothing_even_for_a_listed_item() {
         sim.tick_filter(filter);
     }
     assert_eq!(sim.item_total(east, "minecraft:iron_ingot"), 0, "the only exit is closed, so nothing crossed");
-    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(3), "the stack waits in the inbox for the face to open");
+    assert_eq!(sim.item_total(west, "minecraft:iron_ingot"), 3, "the refused stack rode back to the input chest");
+    assert!(sim.inbox(filter, Direction::West).is_none(), "it does not wait in the inbox for the face to open");
+}
+
+#[test]
+fn a_refused_stack_rides_back_through_the_filter_pipe() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_chest(west, "minecraft:chest", vec![None]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], [FaceMode::Filter; 6], ListMode::Whitelist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    sim.tick_filter(filter);
+    // One tick in, the refused stack is on its way back: a return ride headed for
+    // the entry face, starting from the exit it was refused at — the transit the
+    // renderer draws, running the route backwards.
+    let state = PipeState::load(sim.pipe_data.get(&filter).expect("filter data"));
+    assert_eq!(state.transit.len(), 1, "the refused stack left the inbox on a return ride");
+    assert!(state.transit[0].returning, "the ride is marked as a return");
+    assert_eq!((state.transit[0].from, state.transit[0].to), (Direction::East, Direction::West), "the ride runs the route backwards");
+    for _ in 0..8 {
+        sim.tick_filter(filter);
+    }
+    assert_eq!(sim.item_total(west, "minecraft:gold_ingot"), 2, "the returned stack reached the input side");
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "and it never crossed");
+    assert!(sim.inbox(filter, Direction::West).is_none(), "nothing is left waiting in the filter");
+}
+
+#[test]
+fn a_refused_stack_with_nowhere_to_go_back_to_drops_at_the_filter_pipe() {
+    let (filter, east) = ([1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], [FaceMode::Filter; 6], ListMode::Whitelist);
+    // The stack sits in the west inbox, but no block stands on the west face:
+    // whatever delivered it is gone, so it cannot ride back.
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    let mut world = MemoryWorldOps::default();
+    sim.tick_filter_dropping(filter, &mut world);
+    assert_eq!(world.summons.len(), 1, "the stack dropped at the filter pipe");
+    let drop = &world.summons[0];
+    assert_eq!(drop.kind, "minecraft:item");
+    assert_eq!(drop.pos, [1.5, 64.5, 0.5], "dropped at the pipe's own position");
+    let item = drop.nbt.get("Item").and_then(|nbt| nbt.as_compound()).expect("the drop carries its stack");
+    assert_eq!(item.get("id"), Some(&Nbt::String("minecraft:gold_ingot".to_owned())));
+    assert_eq!(item.get("count"), Some(&Nbt::Int(2)));
+    assert!(sim.inbox(filter, Direction::West).is_none(), "the dropped stack is not also held");
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "and it never crossed");
+}
+
+#[test]
+fn a_return_ride_that_stays_blocked_drops_instead_of_holding_forever() {
+    let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+    let mut sim = SimOps::default();
+    // The input chest is full of stone: the returned stack has nowhere to land.
+    sim.add_chest(west, "minecraft:chest", vec![Some(stack("minecraft:stone", 64))]);
+    sim.add_filter_pipe(filter, "pipes:filter_pipe");
+    sim.add_chest(east, "minecraft:chest", vec![None]);
+    sim.set_filter(filter, vec![stack("minecraft:iron_ingot", 1)], [FaceMode::Filter; 6], ListMode::Whitelist);
+    sim.put_in_inbox(filter, Direction::West, stack("minecraft:gold_ingot", 2));
+    let mut world = MemoryWorldOps::default();
+    for _ in 0..40 {
+        sim.tick_filter_dropping(filter, &mut world);
+    }
+    assert_eq!(world.summons.len(), 1, "after a few blocked retries the stack dropped at the pipe");
+    assert_eq!(world.summons[0].kind, "minecraft:item");
+    let state = PipeState::load(sim.pipe_data.get(&filter).expect("filter data"));
+    assert!(state.transit.is_empty(), "nothing is still riding or waiting");
+    assert!(sim.inbox(filter, Direction::West).is_none());
+    assert_eq!(sim.item_total(west, "minecraft:gold_ingot"), 0, "the full chest never took it");
+    assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "and it never crossed");
 }
 
 #[test]
@@ -723,7 +816,8 @@ fn the_filter_pipe_opens_only_its_inbox_and_never_judges_an_entry() {
 fn each_exit_face_judges_by_its_own_list() {
     let (west, filter, east) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
     let mut sim = SimOps::default();
-    sim.add_chest(west, "minecraft:chest", vec![None]);
+    // Two slots: the crossed iron and the returned gold both land in this chest.
+    sim.add_chest(west, "minecraft:chest", vec![None, None]);
     sim.add_filter_pipe(filter, "pipes:filter_pipe");
     sim.add_chest(east, "minecraft:chest", vec![None]);
     // Every face filters by a whitelist holding iron, except the east face, which is closed.
@@ -739,5 +833,6 @@ fn each_exit_face_judges_by_its_own_list() {
     }
     assert_eq!(sim.item_total(west, "minecraft:iron_ingot"), 2, "the exit face's own whitelist passed the iron");
     assert_eq!(sim.item_total(east, "minecraft:gold_ingot"), 0, "the closed exit face passed nothing");
-    assert_eq!(sim.inbox(filter, Direction::West).map(|held| held.count), Some(1), "the gold waits in its inbox, not voided");
+    assert_eq!(sim.item_total(west, "minecraft:gold_ingot"), 1, "the refused gold rode back to the input chest");
+    assert!(sim.inbox(filter, Direction::West).is_none(), "the gold does not wait in its inbox");
 }
