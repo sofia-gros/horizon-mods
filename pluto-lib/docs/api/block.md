@@ -1067,7 +1067,7 @@ assert_eq!(c.velocity[1], -0.7);
 
 ### `FallOnContext`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Calculated server landing data for a fall on this block.
 
@@ -1310,7 +1310,7 @@ assert_eq!(behavior.block().path(), "cushion");
 
 ### `BlockBehavior::fall_on`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Changes the landing damage an entity takes on this block.
 
