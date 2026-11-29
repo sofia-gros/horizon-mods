@@ -1055,14 +1055,6 @@ impl HostNeighbours {
     }
 }
 
-/// Runs `f` with the neighbour scope open over the host's level `dimension`, so the pure
-/// queries a ticking block entity makes reach the containers and tanks beside it. The
-/// scope the block-entity tick installs (see `parts::PlutoBlockEntityPart`).
-pub(crate) fn neighbours_scope<R>(host: &mut dyn mod_api::ServerHost, dimension: String, f: impl FnOnce() -> R) -> R {
-    let handle = ServerHandle::new(host);
-    neighbour_api_v1::with_neighbours(&mut HostNeighbours { host: handle, dimension }, f)
-}
-
 impl NeighbourOps for HostNeighbours {
     fn item_slots(&mut self, pos: [i32; 3], face: block_api_v1::Direction) -> Option<Vec<NeighbourSlot>> {
         if self.item_served_from_data(pos) {

@@ -373,9 +373,9 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
                 data: crate::hooks::compound_from_tag(view.nbt()),
                 items: (0..view.item_slots()).map(|slot| view.item_slot(slot as u32).and_then(|stack| stack.to_owned()).and_then(|stack| crate::hooks::slot_of(&stack))).collect(),
             };
-            prepared = Some((snapshot, view.id().to_owned(), view.level(), view.level().dimension_id().to_owned()));
+            prepared = Some((snapshot, view.id().to_owned(), view.level()));
         });
-        let Some((snapshot, entity_id, level, dimension)) = prepared else { return };
+        let Some((snapshot, entity_id, level)) = prepared else { return };
         // The signal reaching the block, for a type that hears it change: only a
         // change is reported (the first sight of a block entity counts as one,
         // so a hook can settle its state). A level that cannot be read reports
@@ -389,10 +389,12 @@ impl mod_api::BlockEntityPart for PlutoBlockEntityPart {
             })
             .flatten();
         let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
-        // Inside the neighbour scope: the signal settles before the tick runs,
-        // so the ticker sees the state it leaves; the tick itself reaches the
-        // containers and tanks beside the entity while the scope is open.
-        let (signalled, ticked) = crate::hooks::neighbours_scope(event.subject.host(), dimension, || {
+        // Inside the block entity scope: the signal settles before the tick
+        // runs, so the ticker sees the state it leaves; the tick itself runs
+        // with the full ambient reach (the ticking dimension, the ops, the
+        // world, the neighbours and the books), as the pure contract shapes
+        // it and as the use and place passes already run.
+        let (signalled, ticked) = crate::hooks::scoped_be(event.subject.host(), || {
             let signalled = signal.is_some_and(|strength| block_entity_api_v1::signal(&entity_id, snapshot.pos, &mut data, &mut items, strength));
             let ticked = block_entity_api_v1::tick(&entity_id, snapshot.pos, &mut data, &mut items);
             (signalled, ticked)
