@@ -38,20 +38,22 @@ impl mod_api::Hooks for Mod {
     fn register(&self, registrar: &mut dyn mod_api::Registrar, cx: &RegistrationContext) {
         // The registrations go into PlutoLib's own registries, not the game's
         // registrar; PlutoLib consumes them from its side of the bridge. The
-        // settings are the one exception: they are owner-bound (the game
+        // owner-bound registrations are the exception: the settings (the game
         // delivers them, and their change notices, to the mod that registered
-        // them), so after declaring them into the pure registry this hook
-        // hands them to the game under Pipes' own name through PlutoLib's
-        // bridge entry.
+        // them) and the menu Parts (the game routes a menu's button and close
+        // hooks to the mod whose package declares the menu type). Once every
+        // register() below has filled the pure registries, this hook hands
+        // those to the game under Pipes' own name through PlutoLib's bridge
+        // entry.
         let _ = cx;
         settings::register();
-        pluto_lib::register_declared(registrar, "pipes");
         creative::register();
         item_pipe::register();
         fluid_pipe::register();
         filter_pipe::register();
         connections::register();
         render::register();
+        pluto_lib::register_declared(registrar, "pipes");
     }
 
     fn setting_changed(&self, host: &dyn mod_api::Host, event: &mut mod_api::SettingChangedEvent<'_>) {

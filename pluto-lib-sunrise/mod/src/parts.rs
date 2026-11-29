@@ -28,14 +28,16 @@ use crate::pure::player_api::ServerPlayer;
 use crate::pure::screen_handler_api_v1::{LivingPreview, ScreenCanvas};
 use crate::pure::{color_provider_api_v1, hud_api_v1, screen_handler_api_v1, skull_model_registry};
 
-/// Declares the block entity types, containers, fluid tanks, menu Parts and
-/// menu screens of everything the pure registries currently hold, and
+/// Declares the block entity types, containers, fluid tanks and menu
+/// screens of everything the pure registries currently hold, and
 /// attaches the block Parts of every behaviour block they hold. Called by
 /// PlutoLib's own `register` hook only, after consumers' `register` hooks
-/// have filled the pure registries (see the module docs).
+/// have filled the pure registries (see the module docs). The menu Parts
+/// are not attached here: they are owner-bound and go through
+/// `register_declared` instead (see [`register_menu_parts`]).
 pub fn register_parts(registrar: &mut dyn mod_api::Registrar) {
     register_block_entities(registrar);
-    register_menus(registrar);
+    register_menu_screens(registrar);
     crate::block_part::register_parts(registrar);
     crate::item_part::register_parts(registrar);
 }
@@ -741,7 +743,10 @@ fn menu_subscribed(key: &str) -> &'static [Option<mod_api::HookId>] {
     Box::leak(ids.into_boxed_slice())
 }
 
-fn register_menus(registrar: &mut dyn mod_api::Registrar) {
+/// Every menu the pure registries declare, as (menu type, pure handler
+/// key): a block entity type's declared menu under its block's key, and an
+/// item menu under its own id.
+fn declared_menus() -> Vec<(String, String)> {
     let mut menus: Vec<(String, String)> = Vec::new();
     for entity_type in block_entity_api_v1::registered_types() {
         let block = entity_type.block.to_string();
@@ -757,20 +762,51 @@ fn register_menus(registrar: &mut dyn mod_api::Registrar) {
             menus.push((key.clone(), key));
         }
     }
-    for (menu, key) in menus {
-        let subscribed = menu_subscribed(&key);
-        registrar.menu_part(&menu, PlutoMenuPart { key: key.clone(), subscribed });
+    menus
+}
+
+/// The menus one mod owns: a menu belongs to the mod whose namespace its
+/// handler key carries — the owning block's id, or the menu id itself for
+/// an item menu.
+fn menus_owned_by(menus: &[(String, String)], namespace: &str) -> Vec<(String, String)> {
+    menus.iter().filter(|(_, key)| key.split(':').next() == Some(namespace)).cloned().collect()
+}
+
+/// Registers the screen factory of every declared menu. A factory is
+/// looked up by menu type alone, never by owner, so this pass runs once,
+/// from [`register_parts`], under PlutoLib's registrar.
+fn register_menu_screens(registrar: &mut dyn mod_api::Registrar) {
+    for (menu, key) in declared_menus() {
         // A vanilla menu type already has the game's own screen: the
         // registrar refuses a factory for it ("duplicate menu screen
         // factory"), records the refusal, and startup then fails with
         // "Mod parts refused". Only mod-owned menu types get the PlutoLib
-        // factory; a container on a vanilla type (e.g. the filter pipe on
-        // generic_9x2) is drawn by the vanilla screen and still gets its
-        // menu Part above.
+        // factory; a container on a vanilla type is drawn by the vanilla
+        // screen (and, the host routing clicks and buttons only for a
+        // mod-declared type, its window stays a plain container window —
+        // the filter pipe's move to its own menu type is what this split
+        // serves).
         if !mod_api::__private::is_vanilla_menu_type(&menu) {
             let factory = std::sync::Arc::new(PlutoMenuScreenFactory { key });
             let _ = registrar.register_menu_screen(&menu, factory);
         }
+    }
+}
+
+/// Attaches the menu Parts of one mod's menus through that mod's own
+/// registrar. A menu Part is owner-bound, like a setting: the game routes
+/// a menu's button and close hooks to the mod whose package declares the
+/// menu type, and asks the Part that mod attached — a Part attached by
+/// PlutoLib under its own name would never hear a consumer menu's
+/// buttons. (The click hook is asked of every Part on the type, but it
+/// reaches a Part at all only for a mod-declared type, and the one Part
+/// per menu keeps the pure dispatch single.) Called from
+/// `register_declared`, the owner-bound drain, for the calling mod, and
+/// by PlutoLib's own register hook for `"pluto_lib"`.
+pub(crate) fn register_menu_parts(registrar: &mut dyn mod_api::Registrar, namespace: &str) {
+    for (menu, key) in menus_owned_by(&declared_menus(), namespace) {
+        let subscribed = menu_subscribed(&key);
+        registrar.menu_part(&menu, PlutoMenuPart { key, subscribed });
     }
 }
 
@@ -1588,6 +1624,31 @@ mod tests {
         assert!(hooks.iter().any(|hook| matches!(hook, Some(mod_api::HookId::UseItemOn))), "a menu-only type hears use_item_on");
         assert!(hooks.iter().any(|hook| matches!(hook, Some(mod_api::HookId::UseWithoutItem))), "a menu-only type hears use_without_item");
         assert!(super::block_subscribed(&["test:no_use_no_menu".to_string()]).is_empty(), "a type with neither a use hook nor a menu hears no use hooks");
+    }
+
+    #[test]
+    fn menu_parts_follow_the_mod_that_declares_the_menu() {
+        use crate::pure::base::Identifier;
+        use crate::pure::block_entity_api_v1::{BlockEntityType, BlockEntityTypeRegistry};
+        use crate::pure::screen_handler_api_v1::{ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout};
+        let id = |text: &str| Identifier::parse(text).unwrap();
+        // A consumer-shaped declaration: a block entity with its own menu
+        // type, and the screen handler under the block's key. The game
+        // routes that menu's button and close hooks to the mod whose
+        // package declares the type, so the Part drain for the declaring
+        // mod — and only that drain — must take the menu.
+        BlockEntityTypeRegistry::register(BlockEntityType::new(id("testmenus:window_block")).item_slots(18).menu("testmenus:window"));
+        ScreenHandlerRegistry::register(ScreenHandlerType::new(id("testmenus:window_block"), ScreenLayout::new(176.0, 166.0)));
+        let menus = super::declared_menus();
+        let owned = super::menus_owned_by(&menus, "testmenus");
+        assert!(
+            owned.iter().any(|(menu, key)| menu == "testmenus:window" && key == "testmenus:window_block"),
+            "the declaring mod's drain takes its menu under the block's key"
+        );
+        assert!(
+            super::menus_owned_by(&menus, "pluto_lib").iter().all(|(_, key)| !key.starts_with("testmenus:")),
+            "no other mod's drain takes the menu"
+        );
     }
 
     #[test]

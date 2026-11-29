@@ -27,8 +27,13 @@ pub const FILTER_FIRST: usize = 6;
 pub const FILTER_SLOTS: usize = 9;
 /// The block entity's slot count: 6 inbox + 9 filter + 3 spare, matching the menu below.
 pub const SLOT_COUNT: usize = 18;
-/// The menu the game opens for the filter pipe: a vanilla 18-slot container window.
-const MENU: &str = "minecraft:generic_9x2";
+/// The menu the game opens for the filter pipe: Pipes' own menu type, declared in
+/// `data/pipes/sunrise/menu/filter.json` with the same 18 slots and the 7 data slots
+/// the modes ride. A vanilla type (generic_9x2) would be drawn by the game's own
+/// screen, and the host routes a menu's clicks and buttons to a mod's handler only
+/// for a mod-declared type — on a vanilla type the window stays a plain container
+/// and the samples and controls below never run.
+const MENU: &str = "pipes:filter";
 /// The window's button id for the whitelist/blacklist toggle (the faces are 0..6).
 const LIST_BUTTON: i32 = 6;
 

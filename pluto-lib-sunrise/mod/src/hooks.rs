@@ -1651,9 +1651,10 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     crate::parts::register_parts(registrar);
     // PlutoLib's own declared settings, config screen and config files.
     // Unlike the Parts above — generic dispatchers this package owns — a
-    // setting, screen or config is registered under the mod whose registrar
-    // is lent, so this call drains only "pluto_lib"; a consumer drains its
-    // own the same way from its own register hook (see register_declared).
+    // setting, screen, config or menu Part is registered under the mod
+    // whose registrar is lent, so this call drains only "pluto_lib"; a
+    // consumer drains its own the same way from its own register hook
+    // (see register_declared).
     register_declared(registrar, "pluto_lib");
 }
 
@@ -1723,12 +1724,19 @@ fn setting_key(mod_id: &str, key: &str) -> Option<mod_api::SettingKey> {
 }
 
 /// Registers one mod's declared settings, config screen and config files with
-/// the game, through that mod's own registrar. A consumer calls this from its
-/// register hook, after filling the pure registries; PlutoLib's own register
-/// hook calls it for `"pluto_lib"`. A spec the game refuses (its `check`
-/// failed, or the key is registered already) is skipped: the setting then
-/// reads as its default and never appears on the mod's page.
+/// the game, and attaches the Parts of the menus it declares, through that
+/// mod's own registrar. A consumer calls this from its register hook, after
+/// filling the pure registries; PlutoLib's own register hook calls it for
+/// `"pluto_lib"`. A spec the game refuses (its `check` failed, or the key is
+/// registered already) is skipped: the setting then reads as its default and
+/// never appears on the mod's page.
 pub fn register_declared(registrar: &mut dyn Registrar, mod_id: &str) {
+    // The menu Parts are owner-bound like the settings below: the game
+    // routes a menu's button and close hooks to the mod whose package
+    // declares the menu type, so the Part must be attached through that
+    // mod's registrar or those hooks never reach it. The menu screen
+    // factories are looked up by type alone and stay in `register_parts`.
+    crate::parts::register_menu_parts(registrar, mod_id);
     for spec in settings_api::registered_for(mod_id) {
         if let Ok(key) = registrar.register_setting(host_setting_spec(&spec)) {
             if let Ok(mut keys) = SETTING_KEYS.lock() {
