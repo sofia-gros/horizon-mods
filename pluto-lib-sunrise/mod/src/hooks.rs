@@ -3526,6 +3526,25 @@ fn menu_block(screen: &mod_api::ScreenView<'_>) -> Option<String> {
     block_entity_api_v1::block_of_menu(screen.menu?)
 }
 
+/// The pure handler key a screen event's menu dispatches under: the owning
+/// block for a block entity's menu, and the menu id itself for an item menu
+/// (the key `declared_menus` registers its factory and Part under). The
+/// screen hooks gated on [`menu_block`] alone, so an item menu's window
+/// never heard its key presses, typed characters or wheel rolls.
+fn menu_handler_key(screen: &mod_api::ScreenView<'_>) -> Option<String> {
+    if let Some(block) = menu_block(screen) {
+        return Some(block);
+    }
+    if screen.id != "inventory" {
+        return None;
+    }
+    let menu = screen.menu?;
+    if screen_handler_api_v1::ScreenHandlerRegistry::get(menu).is_some() && block_entity_api_v1::block_of_menu(menu).is_none() {
+        return Some(menu.to_owned());
+    }
+    None
+}
+
 /// Whether a screen is this mod's own book screen (the view itself names the
 /// owning mod in Sunrise, where the Horizon body asked the host).
 fn book_screen_is_ours(screen: &mod_api::ScreenView<'_>) -> bool {
@@ -3542,7 +3561,7 @@ fn screen_at(screen: &mod_api::ScreenView<'_>) -> [f32; 2] {
 pub(crate) fn screen_key_pressed_pre(event: &mut mod_api::ScreenKeyPressedPreEvent<'_>) -> mod_api::Flow {
     // A mod menu with a text field hears key presses (backspace, enter, ...)
     // while open.
-    if let Some(block) = menu_block(event.screen) {
+    if let Some(block) = menu_handler_key(event.screen) {
         return if screen_handler_api_v1::has_text_input(&block) && screen_handler_api_v1::key_pressed(&block, &event.key.to_ascii_lowercase()) {
             mod_api::Flow::Cancel
         } else {
@@ -3578,7 +3597,7 @@ pub(crate) fn screen_key_pressed_pre(event: &mut mod_api::ScreenKeyPressedPreEve
 
 pub(crate) fn screen_char_typed_pre(event: &mut mod_api::ScreenCharTypedPreEvent<'_>) -> mod_api::Flow {
     // A mod menu with a text field hears the typed characters while it is open.
-    if let Some(block) = menu_block(event.screen) {
+    if let Some(block) = menu_handler_key(event.screen) {
         return if screen_handler_api_v1::has_text_input(&block) && screen_handler_api_v1::char_typed(&block, event.c) {
             mod_api::Flow::Cancel
         } else {
@@ -3615,7 +3634,7 @@ pub(crate) fn screen_mouse_button_pressed_pre(event: &mut mod_api::ScreenMouseBu
 pub(crate) fn screen_mouse_scrolled_pre(event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>) -> mod_api::Flow {
     // A mod menu that hears the wheel gets the roll first, over its own
     // scrolling state.
-    if let Some(block) = menu_block(event.screen) {
+    if let Some(block) = menu_handler_key(event.screen) {
         if screen_handler_api_v1::has_scroll(&block) && screen_handler_api_v1::scroll(&block, screen_at(event.screen), [event.scroll[0] as f32, event.scroll[1] as f32]) {
             return mod_api::Flow::Cancel;
         }
@@ -3644,7 +3663,7 @@ pub(crate) fn screen_closing(event: &mut mod_api::ScreenClosingEvent<'_>) {
     // A closing container screen forgets the client's view of its menu's
     // state, so a later menu of the same block never draws with the earlier
     // one's items.
-    if let Some(block) = menu_block(event.screen) {
+    if let Some(block) = menu_handler_key(event.screen) {
         screen_handler_api_v1::forget_menu_state(&block);
     }
     if event.screen.id != "mod" {

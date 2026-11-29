@@ -548,25 +548,69 @@ impl crate::pure::block_api_v1::BlockView for ClientBlockView<'_> {
         self.block_state(pos).is_some_and(|state| matches!(state.block.to_string().as_str(), "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"))
     }
 
-    fn is_face_sturdy(&self, _pos: [i32; 3], _face: Direction) -> bool { false }
+    fn is_face_sturdy(&self, pos: [i32; 3], face_dir: Direction) -> bool {
+        let face = match face_dir {
+            Direction::Down => mod_api::BlockFace::Down,
+            Direction::Up => mod_api::BlockFace::Up,
+            Direction::North => mod_api::BlockFace::North,
+            Direction::South => mod_api::BlockFace::South,
+            Direction::West => mod_api::BlockFace::West,
+            Direction::East => mod_api::BlockFace::East,
+        };
+        self.level.block_face_sturdy(self.host, pos, face, mod_api::SupportType::Full).unwrap_or(false)
+    }
 
-    fn is_in_tag(&self, _pos: [i32; 3], _tag: &str) -> bool { false }
+    fn is_in_tag(&self, pos: [i32; 3], tag: &str) -> bool {
+        let Some(state) = self.block_state(pos) else { return false };
+        let Some(key) = mod_api::__private::block_key(&state.block.to_string()) else { return false };
+        let Some(tag_id) = mod_api::Identifier::parse_namespaced(tag) else { return false };
+        let Some(tag_key) = mod_api::__private::tag_key(&tag_id) else { return false };
+        self.host.tags().block_in_tag(key, tag_key.typed::<mod_api::BlockKey>()).unwrap_or(false)
+    }
 
-    fn brightness(&self, _pos: [i32; 3]) -> u8 { 15 }
+    fn brightness(&self, pos: [i32; 3]) -> u8 {
+        // The game's raw brightness (getMaxLocalRawBrightness): the
+        // greater of the block light and the sky light past the sky's
+        // darken, as the level view over a LevelHost computes it from
+        // raw_brightness.
+        let block = self.level.brightness(self.host, mod_api::LightLayer::Block, pos).unwrap_or(0);
+        let sky = self.level.brightness(self.host, mod_api::LightLayer::Sky, pos).unwrap_or(0);
+        let darken = self.level.get_sky_darken(self.host).unwrap_or(0);
+        u8::try_from(block.max(sky - darken).clamp(0, 15)).unwrap_or(0)
+    }
 
+    // No route at the pin: propagates_skylight_down lives on the block
+    // state table (BlockStates), which only a LevelHost lends; this view
+    // holds a LevelRef, which has no path to the table.
     fn light_passes_up(&self, _pos: [i32; 3]) -> bool { false }
 
     fn is_water(&self, pos: [i32; 3]) -> bool {
-        self.block_state(pos).is_some_and(|state| state.block.to_string() == "minecraft:water")
+        self.block_state(pos).is_some_and(|state| state.block.to_string() == "minecraft:water" || state.property("waterlogged") == Some("true"))
     }
 
-    fn is_fluid_full(&self, _pos: [i32; 3]) -> bool { false }
+    fn is_fluid_full(&self, pos: [i32; 3]) -> bool {
+        self.level.fluid_state(self.host, pos).is_some_and(|fluid| fluid.amount >= 8)
+    }
 
-    fn is_area_loaded(&self, _pos: [i32; 3], _radius: i32) -> bool { false }
+    fn is_area_loaded(&self, pos: [i32; 3], radius: i32) -> bool {
+        let r = radius.max(0);
+        [[0, 0], [r, r], [r, -r], [-r, r], [-r, -r]]
+            .iter()
+            .all(|[dx, dz]| self.level.is_loaded(self.host, [pos[0] + dx, pos[1], pos[2] + dz]))
+    }
 
-    fn is_full_block(&self, _pos: [i32; 3]) -> bool { false }
+    fn is_full_block(&self, pos: [i32; 3]) -> bool {
+        let mut boxes: Vec<[f64; 6]> = Vec::new();
+        let _ = self.level.visit_block_collision(self.host, pos, &mut |shape| {
+            boxes.push(shape);
+            core::ops::ControlFlow::Continue(())
+        });
+        boxes.len() == 1 && boxes[0] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    }
 
-    fn build_height(&self) -> [i32; 2] { [-64, 320] }
+    fn build_height(&self) -> [i32; 2] {
+        self.level.height(self.host).map(|(min, max)| [min, max]).unwrap_or([-64, 320])
+    }
 }
 
 /// Splits a canonical state string (`minecraft:stone[axis=y]`) into the block
