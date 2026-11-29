@@ -1885,7 +1885,7 @@ let _ = behavior;
 
 ### `LivingEntityBehavior::equipment_drop_chance`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Registers the class's own per-slot equipment drop chance at death.
 
@@ -1917,7 +1917,7 @@ assert_eq!(LivingEntityBehaviors::cause_fall_damage(&context), None);
 
 ### `LivingEntityBehaviors::equipment_drop_chance`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Dispatches the registered per-slot drop chance for the context's type.
 

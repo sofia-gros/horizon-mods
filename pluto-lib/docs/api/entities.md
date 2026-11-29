@@ -233,7 +233,7 @@ assert_eq!(query.attribute, 3.0);
 
 ### `LivingEntityBehavior`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A cloneable set of per-type class method overrides.
 
@@ -249,7 +249,7 @@ let _owned_copy = behavior.clone();
 
 ### `LivingEntityBehavior::new`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Starts a behavior for a type, with every method inherited.
 
@@ -266,7 +266,7 @@ let _behavior = LivingEntityBehavior::new(Identifier::parse("example:inherited")
 
 ### `LivingEntityBehavior::jump_power`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Configures the no-argument jump-power override on a behavior.
 
@@ -300,7 +300,7 @@ let _behavior = LivingEntityBehavior::new(Identifier::parse("example:contact").u
 
 ### `LivingEntityBehaviors`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The process-local registry and dispatch for class queries.
 
@@ -316,7 +316,7 @@ assert_eq!(LivingEntityBehaviors::attack_damage(&query), None);
 
 ### `LivingEntityBehaviors::register`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Registers a behavior for its entity type.
 
@@ -334,7 +334,7 @@ assert!(LivingEntityBehaviors::register(LivingEntityBehavior::new(id)).is_err())
 
 ### `LivingEntityBehaviors::jump_power`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Invokes the registered jump-power method for a context.
 
