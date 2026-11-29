@@ -1872,17 +1872,183 @@ fn publish_pending(mut write: impl FnMut(mod_api::SettingKey, mod_api::SettingVa
 /// drop's rewards), applied through the host. Effect grants land directly;
 /// the remaining kinds were handed to game-side module queues in the Horizon
 /// bridge and are the module side's to pull under the inversion (L3/L6).
-fn apply_player_actions(host: &mut dyn mod_api::ServerHost, uuid: u128, actions: Vec<entity_events_v1::EntityAction>) {
-    for action in actions {
-        if let entity_events_v1::EntityAction::AddEffect { effect, duration, amplifier, .. } = action {
-            if let Some(player) = host.player(uuid) {
-                if let Some(living) = host.living(player.entity()) {
-                    if let Some(key) = mod_api::__private::effect_key(&effect) {
-                        living.add_effect(host, &mod_api::ActiveEffect::new(key, duration, amplifier, false, true, true));
-                    }
+/// Whether the entity is a player, by its kind: several action contracts
+/// split on it (a knockback reaches mobs only, an effect-duration set
+/// reaches players only).
+fn entity_is_player(host: &dyn mod_api::Host, entity: mod_api::EntityRef) -> bool {
+    entity_kind_id(host, entity).is_some_and(|kind| kind.to_string() == "minecraft:player")
+}
+
+/// Applies one queued entity action to the party it names, through the
+/// host's own verbs — the same calls the entity reach itself uses (hurt,
+/// teleport, knockback, add_effect). `other` is the hit's other party,
+/// for a knockback away from them. Two variants stay unapplied, with
+/// their reasons recorded in the wave-2 tranche-2 notes: EditStackData
+/// (a player's carried-stack write exists in the player reach, but the
+/// mob half needs the living equipment write the host lends only inside
+/// its own passes, and a half-applied contract would drop the mob half
+/// silently) and MultiplyAttribute (its fold is stateful bookkeeping —
+/// a ratio against the factor already folded in, kept apart from the
+/// additions and unfolded as they come off — which no other part of this
+/// bridge keeps yet).
+fn apply_entity_action(host: &mut dyn mod_api::ServerHost, target: mod_api::EntityRef, other: Option<mod_api::EntityRef>, action: &entity_events_v1::EntityAction) {
+    use entity_events_v1::EntityAction;
+    match action {
+        EntityAction::AddEffect { effect, duration, amplifier, .. } => {
+            if let Some(living) = host.living(target) {
+                if let Some(key) = mod_api::__private::effect_key(effect) {
+                    let _ = living.add_effect(host, &mod_api::ActiveEffect::new(key, *duration, *amplifier, false, true, true));
                 }
             }
         }
+        EntityAction::Heal { amount, .. } => {
+            if let Some(living) = host.living(target) {
+                living.heal(host, *amount);
+            }
+        }
+        EntityAction::Hurt { amount, damage_type, .. } => {
+            // The contract's hurt has no attacker: the host's own hurt
+            // call, with no direct or causing entity.
+            let _ = target.hurt(host, damage_type, *amount, None, None);
+        }
+        EntityAction::Teleport { position, .. } => {
+            let _ = target.teleport_to(host, *position, None);
+        }
+        EntityAction::Knockback { strength, direction, .. } => {
+            // Mobs only: the host cannot push a player.
+            if entity_is_player(host, target) {
+                return;
+            }
+            let Some(living) = host.living(target) else { return };
+            let (x, z) = match direction {
+                entity_events_v1::KnockbackDirection::Vector { x, z } => (*x, *z),
+                entity_events_v1::KnockbackDirection::AgainstFacing => {
+                    let yaw = target.rotation(host).map(|rotation| f64::from(rotation[0]).to_radians()).unwrap_or(0.0);
+                    (-yaw.sin(), yaw.cos())
+                }
+                entity_events_v1::KnockbackDirection::AwayFromOther => {
+                    // The host's knockback pushes along the negated
+                    // vector it is given, so the vector given is the one
+                    // from the target toward the other party.
+                    let Some(other) = other else { return };
+                    let (Some(at), Some(from)) = (target.position(host), other.position(host)) else { return };
+                    (from[0] - at[0], from[2] - at[2])
+                }
+            };
+            living.knockback(host, *strength, [x, z]);
+        }
+        EntityAction::SetFire { seconds, .. } => {
+            if target.fire_immune(host) == Some(true) {
+                return;
+            }
+            let ticks = seconds.saturating_mul(20);
+            if ticks > target.fire_ticks(host).unwrap_or(0) {
+                target.set_remaining_fire_ticks(host, ticks);
+            }
+        }
+        EntityAction::Freeze { ticks, .. } => {
+            // Mobs only, and not the kinds the game makes freeze-immune.
+            if entity_is_player(host, target) {
+                return;
+            }
+            let Some(living) = host.living(target) else { return };
+            if living.can_freeze(host) == Some(false) {
+                return;
+            }
+            let frozen = 140.max(target.ticks_frozen(host).unwrap_or(0)).saturating_add(*ticks);
+            target.set_ticks_frozen(host, frozen);
+            target.clear_fire(host);
+        }
+        EntityAction::SetEffectDuration { effect, duration, .. } => {
+            // Players only: the host takes the effect off and gives it
+            // back at the new duration, keeping its level.
+            if !entity_is_player(host, target) {
+                return;
+            }
+            let Some(living) = host.living(target) else { return };
+            let Some((_, amplifier, _)) = entity_effects(host, target).into_iter().find(|(id, _, _)| id == effect) else { return };
+            let Some(key) = mod_api::__private::effect_key(effect) else { return };
+            if living.remove_effect(host, key) {
+                let _ = living.add_effect(host, &mod_api::ActiveEffect::new(key, *duration, amplifier, false, true, true));
+            }
+        }
+        EntityAction::DropItem { stack, .. } => {
+            if host.living(target).is_none() {
+                return;
+            }
+            if let Some(native) = native_stack(stack) {
+                let _ = target.spawn_at_location(host, native, 0.0);
+            }
+        }
+        EntityAction::Summon { kind, .. } => {
+            let (Some(level), Some(position)) = (target.level(host), target.position(host)) else { return };
+            let _ = level.summon(host, kind, position, compound_to_tag(&NbtCompound::new()));
+        }
+        EntityAction::EditStackData { .. } | EntityAction::MultiplyAttribute { .. } => {}
+    }
+}
+
+/// The party an entity action names (every variant carries it first).
+fn action_target(action: &entity_events_v1::EntityAction) -> entity_events_v1::ActionTarget {
+    use entity_events_v1::EntityAction;
+    match action {
+        EntityAction::SetFire { target, .. }
+        | EntityAction::Heal { target, .. }
+        | EntityAction::Freeze { target, .. }
+        | EntityAction::Knockback { target, .. }
+        | EntityAction::AddEffect { target, .. }
+        | EntityAction::EditStackData { target, .. }
+        | EntityAction::Hurt { target, .. }
+        | EntityAction::Teleport { target, .. }
+        | EntityAction::SetEffectDuration { target, .. }
+        | EntityAction::MultiplyAttribute { target, .. }
+        | EntityAction::DropItem { target, .. }
+        | EntityAction::Summon { target, .. } => *target,
+    }
+}
+
+/// Flushes the wearer-hit report's tick-side queues for the player whose
+/// tick this is: the effects the callbacks put on the wearer, the counter
+/// damage for the mobs that hurt them, and the actions for the hit's two
+/// parties. The report resolves at the damage stage, whose context lends
+/// reads only, so its outcomes wait for this tick — the flush point the
+/// pure queues were written for ("queued for that player's next tick").
+fn flush_wearer_queues(host: &mut dyn mod_api::ServerHost, wearer: i32) {
+    let Some(wearer_id) = u32::try_from(wearer).ok() else { return };
+    let Some(wearer_entity) = host.entity(wearer_id) else { return };
+    for grant in entity_events_v1::take_self_effects(wearer) {
+        if let Some(living) = host.living(wearer_entity) {
+            if let Some(key) = mod_api::__private::effect_key(&grant.effect) {
+                let _ = living.add_effect(host, &mod_api::ActiveEffect::new(key, grant.duration, grant.amplifier, false, true, true));
+            }
+        }
+    }
+    for (mob, damage) in entity_events_v1::take_counter_damage(wearer) {
+        if let Some(entity) = u32::try_from(mob).ok().and_then(|id| host.entity(id)) {
+            // The wearer's own counter hit: the wearer is its causing
+            // entity, as a thorns hit names the wearer.
+            let _ = entity.hurt(host, &damage.damage_type, damage.amount, None, Some(wearer_entity));
+        }
+    }
+    for (mob, action) in entity_events_v1::take_wearer_actions(wearer) {
+        apply_entity_actions(host, Some(wearer_id), u32::try_from(mob).unwrap_or(0), vec![action]);
+    }
+}
+
+fn apply_player_actions(host: &mut dyn mod_api::ServerHost, uuid: u128, actions: Vec<entity_events_v1::EntityAction>) {
+    // In the player contexts (a shear, a break, a catch, a drop pass) the
+    // callbacks' actions name the player as the attacker — "what to do to
+    // the player" is the contexts' own wording. A victim-targeted action
+    // has no referent here and is skipped, as it was when only effects
+    // landed (those landed on the player whatever they named; the
+    // contexts promise attacker-targeted actions only).
+    let Some(player) = host.player(uuid) else { return };
+    let entity = player.entity();
+    for action in &actions {
+        if action_target(action) != entity_events_v1::ActionTarget::Attacker {
+            continue;
+        }
+        apply_entity_action(host, entity, None, action);
     }
 }
 
@@ -2112,6 +2278,35 @@ fn queue_effect_grants(entity: i32, grants: Vec<entity_events_v1::EffectGrant>) 
     }
 }
 
+/// Entity actions a weapon hit's callbacks queued, waiting for the same
+/// tick drain as the grants: the hit context lends reads only, so the
+/// actions cannot land where they are computed (the pure contract has
+/// them land before the hit's damage; at this pin they land at the next
+/// entity tick instead, as the hit's grants already do).
+static PENDING_HIT_ACTIONS: std::sync::Mutex<Vec<(i32, i32, entity_events_v1::EntityAction)>> = std::sync::Mutex::new(Vec::new());
+
+fn queue_hit_actions(victim: i32, attacker: i32, actions: Vec<entity_events_v1::EntityAction>) {
+    if actions.is_empty() {
+        return;
+    }
+    if let Ok(mut queue) = PENDING_HIT_ACTIONS.lock() {
+        queue.extend(actions.into_iter().map(|action| (victim, attacker, action)));
+    }
+}
+
+/// Applies the queued weapon-hit actions, at an entity tick, through
+/// apply_entity_actions. A party that left the world drops its actions,
+/// as a grant's target drops its grants.
+fn drain_hit_actions(host: &mut dyn mod_api::ServerHost) {
+    let pending = match PENDING_HIT_ACTIONS.lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(_) => return,
+    };
+    for (victim, attacker, action) in pending {
+        apply_entity_actions(host, u32::try_from(victim).ok(), u32::try_from(attacker).unwrap_or(0), vec![action]);
+    }
+}
+
 /// Applies the queued effect grants, at an entity tick: they land through
 /// the server host at the first tick that runs after the hit, as the
 /// woven queue drain landed them at the next player tick. A target that
@@ -2174,7 +2369,10 @@ fn weapon_hit_report(host: &dyn mod_api::HitHost, event: &mod_api::LivingIncomin
         actions: std::cell::RefCell::new(Vec::new()),
     };
     let grants = entity_events_v1::weapon_hit(&hit);
-    let _ = entity_events_v1::take_weapon_actions(&hit);
+    // The hit's actions queue for the next entity tick's drain, as its
+    // grants do (the hit context lends reads only; see queue_hit_actions).
+    let actions = entity_events_v1::take_weapon_actions(&hit);
+    queue_hit_actions(hit.entity, hit.attacker, actions);
     Some(grants)
 }
 
@@ -2200,10 +2398,8 @@ pub(crate) fn living_incoming_damage(host: &dyn mod_api::HitHost, event: &mut mo
     // causing view names the attacker and lends their weapon, and the
     // effects the callbacks put on the mob queue for the next entity
     // tick's drain, as the wearer resolution's grants do. The actions a
-    // callback queues have no application path at this stage (the hit
-    // context lends reads only), as the wearer report's own actions wait
-    // for their flush point; they are taken and dropped, not left for a
-    // later hit to inherit.
+    // callback queues ride the same drain (the hit context lends reads
+    // only, so neither lands where it is computed).
     if let Some(grants) = weapon_hit_report(host, event) {
         queue_effect_grants(event.entity, grants);
     }
@@ -2221,7 +2417,8 @@ pub(crate) fn living_incoming_damage(host: &dyn mod_api::HitHost, event: &mut mo
     // woven drain was a game-side module queue whose flush reaches are
     // gone, and the queue now lives in this bridge). The report's own
     // tick-side queues (the wearer's effects, counter damage and actions)
-    // still wait for a flush point; see the L5a section of SUNRISE.md.
+    // flush at the wearer's next player tick (flush_wearer_queues, from
+    // player_tick_post); see the L5a section of SUNRISE.md.
     let grants = entity_events_v1::resolve_wearer_hit(&damage);
     queue_effect_grants(damage.attacker, grants);
     mod_api::Flow::Continue
@@ -3995,6 +4192,7 @@ fn build_mob_tick(host: &mut dyn mod_api::ServerHost, entity_id: u32, kind: &str
 pub(crate) fn entity_tick_post(host: mod_api::HostSide, event: &mut mod_api::EntityTickPostEvent<'_>) {
     let mod_api::HostSide::Server(host) = host else { return };
     drain_effect_grants(host);
+    drain_hit_actions(host);
     fancy_stand_tick(host, event.entity, event.kind, true);
     // A mob's own tick report, from the same post-tick telling: the pure
     // family hears it only for mobs (a player's tick is its own event),
@@ -4206,6 +4404,10 @@ pub(crate) fn player_tick_post(host: mod_api::HostSide, event: &mut mod_api::Pla
     }
     let entity = player.entity();
     let entity_id = entity.id() as i32;
+    // The wearer-hit report's tick-side queues flush at the wearer's own
+    // tick (see flush_wearer_queues): the effects, counter damage and
+    // actions hits on this player queued since the last one.
+    flush_wearer_queues(host, entity_id);
     let level = entity.level(host);
     let dimension = level.map(|level| level.dimension_id().to_owned()).unwrap_or_default();
     let position = entity.position(host).unwrap_or([0.0; 3]);
@@ -4435,18 +4637,19 @@ fn apply_entity_actions(
     attacker: u32,
     actions: Vec<entity_events_v1::EntityAction>,
 ) {
-    for action in actions {
-        let entity_events_v1::EntityAction::AddEffect { target, effect, duration, amplifier } = action else { continue };
-        let target = match target {
+    for action in &actions {
+        let target = match action_target(action) {
             entity_events_v1::ActionTarget::Victim => victim,
             entity_events_v1::ActionTarget::Attacker => (attacker != 0).then_some(attacker),
         };
         let Some(target) = target else { continue };
-        if let Some(living) = host.entity(target).and_then(|entity| host.living(entity)) {
-            if let Some(key) = mod_api::__private::effect_key(&effect) {
-                let _ = living.add_effect(host, &mod_api::ActiveEffect::new(key, duration, amplifier, false, true, true));
-            }
+        let Some(entity) = host.entity(target) else { continue };
+        let other = match action_target(action) {
+            entity_events_v1::ActionTarget::Victim => (attacker != 0).then_some(attacker),
+            entity_events_v1::ActionTarget::Attacker => victim,
         }
+        .and_then(|id| host.entity(id));
+        apply_entity_action(host, entity, other, action);
     }
 }
 
