@@ -1,12 +1,14 @@
 //! PlutoLib's item queries and behaviours as a Sunrise `ItemPart`: the
 //! native-API routes for the pure [`crate::pure::item_api_v1::ItemBehavior::bar`]
 //! query, the pure [`crate::pure::dispense_api_v1::DispenseRegistry`]
-//! behaviours, and the pure [`crate::pure::item_api_v1::ItemUseRegistry`]
-//! reads (`use_duration` / `use_animation`).
+//! behaviours, the pure [`crate::pure::item_api_v1::ItemUseRegistry`]
+//! reads (`use_duration` / `use_animation`), the pure inventory tick
+//! report, and the pure item-wear report ([`crate::pure::entity_events_v1::ItemDamage`]).
 //!
 //! One part instance is attached to every item that has a pure bar
-//! callback, a registered dispense behaviour, or a pure use
-//! registration; each part method converts what the game hands it to
+//! callback, a registered dispense behaviour, a pure use
+//! registration, or any pure item behaviour at all (the wear and
+//! inventory-tick methods answer for the item as a whole); each part method converts what the game hands it to
 //! the pure family's terms, asks the pure registry, and writes the
 //! answer back in the host's own terms. For the bar: a visible bar
 //! becomes `Some((width, colour))` with the width in the host's
@@ -30,10 +32,12 @@
 
 use std::sync::Arc;
 
-use mod_api::{ClientHost, DispenseItemEvent, Host, ItemBarEvent, ItemPart, Registrar, ServerHost, UseAnimationEvent, UseDurationEvent};
+use mod_api::{ClientHost, DamageItemEvent, DispenseItemEvent, Host, InventoryTickEvent, ItemBarEvent, ItemPart, Registrar, ServerHost, UseAnimationEvent, UseDurationEvent};
 
 use crate::pure::dispense_api_v1::{self, DispenseBehavior};
+use crate::pure::entity_events_v1;
 use crate::pure::item_api_v1::{self, ItemBar, ItemBarContext, UseAction};
+use crate::pure::player_api;
 
 /// The part. Stateless: the callback is looked up per call from the pure
 /// registry.
@@ -47,11 +51,15 @@ pub fn attach(registrar: &mut dyn Registrar, item: &str) {
 }
 
 /// Attach the part to every item that registered a bar callback, a
-/// dispense behaviour or a use. Called from PlutoLib's `register`.
+/// dispense behaviour, a use, or any item behaviour at all (the wear
+/// and inventory-tick methods answer for the item as a whole, so an
+/// item with any behaviour registered hears them). Called from
+/// PlutoLib's `register`.
 pub fn register_parts(registrar: &mut dyn Registrar) {
     let mut items: std::collections::BTreeSet<String> = item_api_v1::bar_items().into_iter().collect();
     items.extend(dispense_api_v1::dispense_items());
     items.extend(item_api_v1::use_registry_items());
+    items.extend(item_api_v1::behavior_items());
     for item in items {
         attach(registrar, &item);
     }
@@ -159,6 +167,124 @@ impl ItemPart for PlutoItemPart {
         };
         if let Some(action) = answer {
             *event.animation = host_animation(action);
+        }
+    }
+
+    fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut InventoryTickEvent<'_>) {
+        if !player_api::inventory_tick_heard() {
+            return;
+        }
+        // A server tick of a carried stack: the part's dispatch names no
+        // player, so the report names none, as its shape allows. The
+        // stack is the place's own, read as data.
+        let tick = player_api::InventoryTick {
+            player: None,
+            slot: event.slot,
+            selected: event.selected,
+            stack: event.place.with_stack(host, |view| view.project()).flatten().map(|stack| crate::hooks::read_stack(&stack)),
+        };
+        let dimension = host.dimension().to_owned();
+        crate::hooks::scoped_entities(host, &dimension, || player_api::inventory_tick(&tick));
+    }
+
+    fn damage_item(&self, host: &mut dyn ServerHost, event: &mut DamageItemEvent<'_>) -> mod_api::Flow {
+        // The wear of a player's stack, as the pure family hears it: the
+        // holder is the acting player, whose state the host swaps in on
+        // a player's own paths, and the event names them. A wear the
+        // event names no holder for (a dispenser's tool), or whose
+        // holder is not that player (a mob's armor), is not the pure
+        // event's to shape.
+        let Some(player) = host.players().acting_player() else { return mod_api::Flow::Continue };
+        if event.entity.map(|living| living.id()) != Some(player.entity().id()) {
+            return mod_api::Flow::Continue;
+        }
+        let Some(item) = mod_api::__private::item_key_id(event.stack.item()) else { return mod_api::Flow::Continue };
+        let item = item.to_owned();
+        let uuid = player.uuid();
+        let worn_stack = crate::hooks::read_stack(event.stack);
+        // Where the worn stack sits: the hand or armor slot whose stack
+        // is this one (same item, same custom data), main hand first, as
+        // the canonical search ordered it; a stack matched only in the
+        // main inventory names no place.
+        let living = host.living(player.entity());
+        let mut worn = None;
+        if let Some(living) = living {
+            for (slot, stack_slot) in [
+                (mod_api::EquipmentSlot::MainHand, entity_events_v1::StackSlot::MainHand),
+                (mod_api::EquipmentSlot::OffHand, entity_events_v1::StackSlot::OffHand),
+                (mod_api::EquipmentSlot::Feet, entity_events_v1::StackSlot::Feet),
+                (mod_api::EquipmentSlot::Legs, entity_events_v1::StackSlot::Legs),
+                (mod_api::EquipmentSlot::Chest, entity_events_v1::StackSlot::Chest),
+                (mod_api::EquipmentSlot::Head, entity_events_v1::StackSlot::Head),
+            ] {
+                let held = living.with_equipment(host, slot, |view| view.project()).flatten();
+                if held.is_some_and(|held| {
+                    let data = crate::hooks::read_stack(&held);
+                    data.item == worn_stack.item && data.custom_data == worn_stack.custom_data
+                }) {
+                    worn = Some(entity_events_v1::CarriedSlot::Equipment(stack_slot));
+                    break;
+                }
+            }
+        }
+        let entity = player.entity();
+        let effects = crate::hooks::entity_effects(host, entity);
+        let holder = entity_events_v1::EntityState {
+            kind: "minecraft:player".to_owned(),
+            sprinting: entity.is_sprinting(host).unwrap_or(false),
+            on_ground: entity.on_ground(host).unwrap_or(false),
+            in_water: entity.is_in_water(host).unwrap_or(false),
+            fire_ticks: entity.fire_ticks(host).unwrap_or(0),
+            health: living.and_then(|living| living.health(host)),
+            max_health: living.and_then(|living| living.max_health(host)),
+            effects: effects.iter().map(|(id, _, _)| id.clone()).collect(),
+            effect_levels: effects.iter().map(|(id, amplifier, _)| (id.clone(), *amplifier)).collect(),
+            ..Default::default()
+        };
+        let wear = entity_events_v1::ItemDamage {
+            player: uuid,
+            name: player.name(host).unwrap_or_default().to_string(),
+            item,
+            stack: Some(worn_stack.clone()),
+            slot: crate::hooks::slot_of(event.stack),
+            amount: std::cell::Cell::new(event.amount),
+            cancel: std::cell::Cell::new(false),
+            replacement: std::cell::RefCell::new(None),
+            holder: Some(holder),
+            worn,
+            carried: crate::hooks::carried_stacks(host, uuid),
+            edits: std::cell::RefCell::new(Vec::new()),
+        };
+        match entity_events_v1::modify_item_damage(&wear) {
+            Some((amount, replacement, edits)) => {
+                event.amount = amount;
+                crate::hooks::apply_carried_edits(host, uuid, edits);
+                if let Some(replacement) = replacement {
+                    // The replacement goes to the main-inventory stack
+                    // that carried the worn stack's data, and the game
+                    // then wears it by 0, so the wear here becomes 0. A
+                    // worn armor piece is not in the main inventory: its
+                    // replacement is not written and the wear stands, as
+                    // the pure contract shapes it.
+                    if let Some(target) = host.player(uuid) {
+                        let slots = target
+                            .with_inventory(host, |view| view.iter().take_while(|(slot, _)| *slot < 36).filter_map(|(slot, stack)| stack.project().map(|owned| (slot, owned))).collect::<Vec<_>>())
+                            .unwrap_or_default();
+                        for (slot, stack) in slots {
+                            let data = crate::hooks::read_stack(&stack);
+                            if data.item == worn_stack.item && data.custom_data == worn_stack.custom_data {
+                                let _ = target.set_inventory_slot(host, slot, crate::hooks::native_slot(Some(replacement)));
+                                event.amount = 0;
+                                break;
+                            }
+                        }
+                    }
+                }
+                mod_api::Flow::Continue
+            }
+            // A cancelled wear is no wear at all: the part's cancellation
+            // is the hook's own.
+            None => mod_api::Flow::Cancel,
         }
     }
 }

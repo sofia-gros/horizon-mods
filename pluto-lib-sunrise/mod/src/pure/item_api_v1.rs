@@ -20,6 +20,7 @@ pub(crate) use super::item_behavior::indestructible;
 pub(crate) use super::item_behavior::item_bar;
 pub(crate) use super::item_behavior::has_bar;
 pub(crate) use super::item_behavior::bar_items;
+pub(crate) use super::item_behavior::behavior_items;
 pub(crate) use super::standing_wall_item::standing_wall_bindings;
 
 /// One tooltip line to add.

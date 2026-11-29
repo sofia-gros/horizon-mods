@@ -2106,6 +2106,54 @@ fn drain_effect_grants(host: &mut dyn mod_api::ServerHost) {
     }
 }
 
+/// A player's weapon hit on a mob, as the incoming stage can state it:
+/// the causing view is the attacker (their kind, their state, the weapon
+/// in their main hand, their attack ticker by their uuid), the victim
+/// view and the event's own victim facts state the target, and the
+/// container's new damage is the damage dealt. What the stage cannot
+/// state stays empty: the dimension (the hit context is a level host,
+/// which names none) and the attacker's position (the view names none).
+/// None when the hit is not a player's on a mob — a hit on a player is
+/// the wearer report's, and a mob's hit is no weapon hit at all.
+fn weapon_hit_report(host: &dyn mod_api::HitHost, event: &mod_api::LivingIncomingDamageEvent<'_>) -> Option<Vec<entity_events_v1::EffectGrant>> {
+    if event.kind == "minecraft:player" || !entity_events_v1::weapon_hit_heard() {
+        return None;
+    }
+    let causing = host.causing()?;
+    let attacker_state = causing_state(&causing);
+    if attacker_state.kind != "minecraft:player" {
+        return None;
+    }
+    let weapon = event
+        .causing_weapon
+        .and_then(|view| view.project())
+        .map(|stack| read_stack(&stack))
+        .or_else(|| causing.with_hand_item(mod_api::Hand::Main, |stack| stack.project()).flatten().map(|stack| read_stack(&stack)));
+    let attack_ticks = match causing.holder() {
+        Some(mod_api::Holder::Player(uuid)) => entity_events_v1::attack_ticks(uuid),
+        _ => entity_events_v1::ATTACK_TICKS_CHARGED,
+    };
+    let hit = entity_events_v1::WeaponHit {
+        entity: event.entity,
+        kind: event.kind.to_owned(),
+        attacker: event.source.causing,
+        dimension: String::new(),
+        weapon,
+        damage_dealt: event.container.new_damage(),
+        attack_ticks,
+        attacker_state: Some(attacker_state),
+        target_state: host.victim().map(|view| causing_state(&view)),
+        target_position: Some(event.victim.position),
+        attacker_position: None,
+        armor: entity_events_v1::armor_worn_by(event.source.causing),
+        effects: std::cell::RefCell::new(Vec::new()),
+        actions: std::cell::RefCell::new(Vec::new()),
+    };
+    let grants = entity_events_v1::weapon_hit(&hit);
+    let _ = entity_events_v1::take_weapon_actions(&hit);
+    Some(grants)
+}
+
 pub(crate) fn living_incoming_damage(host: &dyn mod_api::HitHost, event: &mut mod_api::LivingIncomingDamageEvent<'_>) -> mod_api::Flow {
     // The parties of the hit, named before the hit's own hooks run, so the
     // damage events of the hit can read them and clamp by them (the woven
@@ -2124,6 +2172,17 @@ pub(crate) fn living_incoming_damage(host: &dyn mod_api::HitHost, event: &mut mo
     if event.kind == "minecraft:player" {
         note_wearer_hit(host, event, &damage);
     }
+    // A player's weapon hit on a mob, reported at the same stage: the
+    // causing view names the attacker and lends their weapon, and the
+    // effects the callbacks put on the mob queue for the next entity
+    // tick's drain, as the wearer resolution's grants do. The actions a
+    // callback queues have no application path at this stage (the hit
+    // context lends reads only), as the wearer report's own actions wait
+    // for their flush point; they are taken and dropped, not left for a
+    // later hit to inherit.
+    if let Some(grants) = weapon_hit_report(host, event) {
+        queue_effect_grants(event.entity, grants);
+    }
     if !entity_events_v1::allow_damage(&damage) {
         event.cancelled = true;
         return mod_api::Flow::Cancel;
@@ -2141,6 +2200,253 @@ pub(crate) fn living_incoming_damage(host: &dyn mod_api::HitHost, event: &mut mo
     // still wait for a flush point; see the L5a section of SUNRISE.md.
     let grants = entity_events_v1::resolve_wearer_hit(&damage);
     queue_effect_grants(damage.attacker, grants);
+    mod_api::Flow::Continue
+}
+
+pub(crate) fn critical_hit(host: mod_api::HostSide, event: &mut mod_api::CriticalHitEvent<'_>) {
+    let mod_api::HostSide::Server(host) = host else { return };
+    // A player's melee hit on a living target: what the callbacks leave
+    // of the critical and the multiplier is what the game goes on with.
+    // The attacker is the acting player, whose state the host swaps in
+    // on a player's own paths; a hit the game runs for no acting player
+    // names -1 and the callbacks leave it alone. In water is the block
+    // at the attacker's feet holding water, as the wearer state reads it.
+    let (attacker, on_ground, in_water) = match host.players().acting_player() {
+        Some(player) => {
+            let entity = player.entity();
+            let position = entity.position(host).unwrap_or([0.0; 3]);
+            let feet = [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32];
+            let in_water = entity.level(host).is_some_and(|level| holds_water_at(host, level, feet));
+            (entity.id() as i32, entity.on_ground(host).unwrap_or(false), in_water)
+        }
+        None => (-1, false, false),
+    };
+    let hit = entity_events_v1::CriticalHit {
+        attacker_entity: attacker,
+        attacker_on_ground: on_ground,
+        attacker_in_water: in_water,
+        target_kind: event.target_kind.to_owned(),
+        vanilla_critical: event.vanilla_critical,
+        critical: std::cell::Cell::new(event.critical),
+        damage_multiplier: std::cell::Cell::new(event.damage_multiplier),
+    };
+    entity_events_v1::critical_hit(&hit);
+    event.critical = hit.critical.get();
+    event.damage_multiplier = hit.damage_multiplier.get();
+}
+
+/// Every stack `player` carries, each with its place: the hands, the
+/// armor and the main inventory's non-empty slots, as the wider events
+/// (an ammo request, an item's wear) report them.
+pub(crate) fn carried_stacks(host: &mut dyn mod_api::ServerHost, player: u128) -> Vec<entity_events_v1::CarriedStack> {
+    let mut carried = Vec::new();
+    let Some(target) = host.player(player) else { return carried };
+    if let Some(living) = host.living(target.entity()) {
+        for (slot, equipment) in [
+            (entity_events_v1::StackSlot::MainHand, mod_api::EquipmentSlot::MainHand),
+            (entity_events_v1::StackSlot::OffHand, mod_api::EquipmentSlot::OffHand),
+            (entity_events_v1::StackSlot::Feet, mod_api::EquipmentSlot::Feet),
+            (entity_events_v1::StackSlot::Legs, mod_api::EquipmentSlot::Legs),
+            (entity_events_v1::StackSlot::Chest, mod_api::EquipmentSlot::Chest),
+            (entity_events_v1::StackSlot::Head, mod_api::EquipmentSlot::Head),
+        ] {
+            if let Some(stack) = living.with_equipment(host, equipment, |view| view.project()).flatten().and_then(|stack| slot_of(&stack)) {
+                carried.push(entity_events_v1::CarriedStack { slot: entity_events_v1::CarriedSlot::Equipment(slot), stack });
+            }
+        }
+    }
+    let inventory = target
+        .with_inventory(host, |view| view.iter().take_while(|(slot, _)| *slot < 36).filter_map(|(slot, stack)| stack.project().map(|owned| (slot, owned))).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for (slot, stack) in inventory {
+        if let Some(stack) = slot_of(&stack) {
+            carried.push(entity_events_v1::CarriedStack { slot: entity_events_v1::CarriedSlot::Inventory(slot), stack });
+        }
+    }
+    carried
+}
+
+/// Writes the whole new stacks a callback queued for the places a
+/// player carries (an ammo callback consuming its source, a release
+/// spending the thrown stack, a wear shared with another tool): a count
+/// of 0 empties the place. A place the host can no longer write is
+/// skipped, as the canonical bridge skipped it.
+pub(crate) fn apply_carried_edits(host: &mut dyn mod_api::ServerHost, player: u128, edits: Vec<entity_events_v1::CarriedEdit>) {
+    if edits.is_empty() {
+        return;
+    }
+    let Some(target) = host.player(player) else { return };
+    for edit in edits {
+        let native = native_slot(Some(edit.stack));
+        match edit.slot {
+            entity_events_v1::CarriedSlot::Inventory(slot) => {
+                let _ = target.set_inventory_slot(host, slot, native);
+            }
+            entity_events_v1::CarriedSlot::Equipment(slot) => {
+                let equipment = match slot {
+                    entity_events_v1::StackSlot::MainHand => mod_api::EquipmentSlot::MainHand,
+                    entity_events_v1::StackSlot::OffHand => mod_api::EquipmentSlot::OffHand,
+                    entity_events_v1::StackSlot::Feet => mod_api::EquipmentSlot::Feet,
+                    entity_events_v1::StackSlot::Legs => mod_api::EquipmentSlot::Legs,
+                    entity_events_v1::StackSlot::Chest => mod_api::EquipmentSlot::Chest,
+                    entity_events_v1::StackSlot::Head => mod_api::EquipmentSlot::Head,
+                };
+                if let Some(living) = host.living(target.entity()) {
+                    let _ = living.set_equipment(host, equipment, native);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn living_get_projectile(host: mod_api::HostSide, event: &mut mod_api::LivingGetProjectileEvent<'_>) {
+    let mod_api::HostSide::Server(host) = host else { return };
+    if !projectile_events_v1::ammo_heard() {
+        return;
+    }
+    // A living entity about to shoot asks what projectile it fires: the
+    // game's own pick is `vanilla`; a callback that supplies one takes
+    // over (the game fires it and shrinks nothing, so the callback
+    // consumes its source through the edits, which land here), and a
+    // supplied count of 0 is no projectile at all.
+    let request = projectile_events_v1::AmmoRequest {
+        player: event.player,
+        name: event.name.to_owned(),
+        entity: event.entity,
+        kind: event.kind.to_owned(),
+        weapon: read_stack(event.weapon),
+        vanilla: event.projectile.as_ref().and_then(|stack| slot_of(stack)),
+        carried: event.player.map(|uuid| carried_stacks(host, uuid)).unwrap_or_default(),
+        supplied: std::cell::RefCell::new(None),
+        edits: std::cell::RefCell::new(Vec::new()),
+    };
+    let dimension = event
+        .player
+        .and_then(|uuid| host.player(uuid))
+        .and_then(|player| player.entity().level(host))
+        .map(|level| level.dimension_id().to_owned())
+        .unwrap_or_default();
+    let (supplied, edits) = scoped_entities(host, &dimension, || projectile_events_v1::ammo(&request));
+    if let Some(supplied) = supplied {
+        *event.projectile = native_slot(Some(supplied));
+    }
+    if let Some(uuid) = event.player {
+        apply_carried_edits(host, uuid, edits);
+    }
+}
+
+/// The player a use-item hook names: the acting player, when the hook's
+/// entity is theirs or names none. A use by anyone else (a mob's drawn
+/// bow) has no player here: the pure use events are a player's only.
+fn use_player(host: &mut dyn mod_api::ServerHost, entity: Option<i32>) -> Option<mod_api::PlayerRef> {
+    let acting = host.players().acting_player()?;
+    match entity {
+        Some(id) if acting.entity().id() as i32 != id => None,
+        _ => Some(acting),
+    }
+}
+
+/// What a use of `stack` by `player` reports, whichever use hook asked:
+/// the stack as data, where the player stands and looks, and the use's
+/// full time — the stack's own use duration, else its item's registered
+/// use time, else 0.
+struct UseFacts {
+    stack: player_api::StackData,
+    player: player_api::ServerPlayer,
+    dimension: String,
+    position: [f64; 3],
+    eye: [f64; 3],
+    look: [f64; 3],
+    creative: bool,
+    total: u32,
+}
+
+fn use_facts(host: &dyn mod_api::Host, player: mod_api::PlayerRef, stack: &mod_api::ItemStack) -> UseFacts {
+    let entity = player.entity();
+    let position = entity.position(host).unwrap_or([0.0; 3]);
+    let eye = entity.eye_position(host).unwrap_or_else(|| {
+        let height = entity.eye_height(host).unwrap_or(0.0);
+        [position[0], position[1] + height, position[2]]
+    });
+    let stack = read_stack(stack);
+    let total = item_api_v1::stack_use_duration(&stack)
+        .or_else(|| item_api_v1::ItemUseRegistry::get(&stack.item).map(|used| used.use_time))
+        .unwrap_or(0);
+    UseFacts {
+        player: player_api::ServerPlayer { uuid: player.uuid(), name: player.name(host).unwrap_or_default().to_string() },
+        dimension: entity.level(host).map(|level| level.dimension_id().to_owned()).unwrap_or_default(),
+        position,
+        eye,
+        look: look_of(entity.rotation(host)),
+        creative: player.is_creative(host).unwrap_or(false),
+        total: total.max(0) as u32,
+        stack,
+    }
+}
+
+/// The stack in one of the player's hands, as a slot with its data.
+fn hand_slot(host: &dyn mod_api::Host, player: mod_api::PlayerRef, hand: mod_api::Hand) -> Option<ItemSlot> {
+    host.living(player.entity())?.with_hand_item(host, hand, |view| view.project()).flatten().and_then(|stack| slot_of(&stack))
+}
+
+pub(crate) fn living_entity_use_item_tick(host: mod_api::HostSide, event: &mut mod_api::LivingEntityUseItemTickEvent<'_>) -> mod_api::Flow {
+    let mod_api::HostSide::Server(host) = host else { return mod_api::Flow::Continue };
+    if !item_api_v1::use_tick_heard() {
+        return mod_api::Flow::Continue;
+    }
+    let Some(player) = use_player(host, event.entity) else { return mod_api::Flow::Continue };
+    let facts = use_facts(host, player, event.stack);
+    // The hook's duration is the ticks left; the report's is the ticks
+    // already run, the full time less what is left.
+    let tick = item_api_v1::UseTick {
+        stack: facts.stack,
+        player: facts.player,
+        dimension: facts.dimension.clone(),
+        position: facts.position,
+        eye: facts.eye,
+        look: facts.look,
+        creative: facts.creative,
+        ticks_used: (i64::from(facts.total) - i64::from(event.duration)).max(0) as u32,
+        duration: facts.total,
+    };
+    scoped_entities(host, &facts.dimension, || item_api_v1::using_tick(&tick));
+    mod_api::Flow::Continue
+}
+
+pub(crate) fn living_entity_use_item_stop(host: mod_api::HostSide, event: &mut mod_api::LivingEntityUseItemStopEvent<'_>) -> mod_api::Flow {
+    let mod_api::HostSide::Server(host) = host else { return mod_api::Flow::Continue };
+    if !item_api_v1::release_heard() {
+        return mod_api::Flow::Continue;
+    }
+    let Some(player) = use_player(host, event.entity) else { return mod_api::Flow::Continue };
+    let facts = use_facts(host, player, event.stack);
+    // The pure release is heard only for an item a use registration gave
+    // a use time: the game asks nothing for items it uses itself.
+    if !item_api_v1::has_stack_use(&facts.stack.item) && item_api_v1::ItemUseRegistry::get(&facts.stack.item).is_none() {
+        return mod_api::Flow::Continue;
+    }
+    let release = item_api_v1::ReleaseUsing {
+        stack: facts.stack,
+        player: facts.player,
+        dimension: facts.dimension.clone(),
+        position: facts.position,
+        eye: facts.eye,
+        look: facts.look,
+        creative: facts.creative,
+        ticks_used: (i64::from(facts.total) - i64::from(event.duration)).max(0) as u32,
+        main_hand: hand_slot(host, player, mod_api::Hand::Main),
+        off_hand: hand_slot(host, player, mod_api::Hand::Off),
+        used: std::cell::Cell::new(false),
+        edits: std::cell::RefCell::new(Vec::new()),
+    };
+    let (used, edits) = scoped_entities(host, &facts.dimension, || item_api_v1::released(&release));
+    apply_carried_edits(host, release.player.uuid, edits);
+    // What the callbacks left of `used` — the release counting as a use
+    // of the item, starting its cooldown — has no channel at this pin:
+    // the stop hook's only write is its cancellation, and the host
+    // surface has no cooldown start. The edits land; the cooldown does
+    // not. Recorded with the wave-2 gaps.
+    let _ = used;
     mod_api::Flow::Continue
 }
 
@@ -3319,7 +3625,7 @@ fn entity_kind_id(host: &dyn mod_api::Host, entity: mod_api::EntityRef) -> Optio
 /// The effects a living entity carries, as (id, amplifier, ticks left): the
 /// entity-by-id reader the experience drop and the projectile impact read
 /// through (`Host::entity` resolves the id an event carries, in place).
-fn entity_effects(host: &dyn mod_api::Host, entity: mod_api::EntityRef) -> Vec<(String, i32, i32)> {
+pub(crate) fn entity_effects(host: &dyn mod_api::Host, entity: mod_api::EntityRef) -> Vec<(String, i32, i32)> {
     let Some(living) = host.living(entity) else { return Vec::new() };
     let mut found = Vec::new();
     let _ = living.visit_effects(host, &mut |effect| {
@@ -3599,10 +3905,81 @@ pub(crate) fn entity_tick_pre(host: mod_api::HostSide, event: &mut mod_api::Enti
     mod_api::Flow::Continue
 }
 
+/// Whether a mob at `feet` is on a climbable block, as the tick report
+/// shapes it: a climbing kind (the spiders) reads its own climbing flag
+/// instead of the block; kinds that never climb read false; any other
+/// kind reads the block rule the player's report uses (the climbable
+/// tag, or an open trapdoor over a ladder facing the same way), and a
+/// gliding mob passing a block it can glide through never counts.
+fn mob_on_climbable(host: &dyn mod_api::Host, level: mod_api::LevelRef, kind: &str, feet: [i32; 3], climbing: bool, gliding: bool) -> bool {
+    if matches!(kind, "minecraft:spider" | "minecraft:cave_spider") {
+        return climbing;
+    }
+    if matches!(kind, "minecraft:horse" | "minecraft:donkey" | "minecraft:mule" | "minecraft:skeleton_horse" | "minecraft:zombie_horse" | "minecraft:llama" | "minecraft:trader_llama" | "minecraft:camel" | "minecraft:camel_husk" | "minecraft:ghast" | "minecraft:phantom" | "minecraft:happy_ghast") {
+        return false;
+    }
+    player_on_climbable(host, level, feet, gliding)
+}
+
+/// A mob's tick report for the entity the tick event names, or None when
+/// it is not a living entity the host can reach. Every piece the mob
+/// wears and holds is reported (a mob's attribute values are worked out
+/// from this report alone), and its effects arrive in the (id,
+/// amplifier, ticks left) order a tick report uses, as `entity_effects`
+/// reads them.
+fn build_mob_tick(host: &mut dyn mod_api::ServerHost, entity_id: u32, kind: &str, dimension: &str) -> Option<entity_events_v1::MobTick> {
+    let entity = host.entity(entity_id)?;
+    let living = host.living(entity)?;
+    let position = entity.position(host).unwrap_or([0.0; 3]);
+    let feet = [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32];
+    let mut armor = Vec::new();
+    for (name, slot) in [("feet", mod_api::EquipmentSlot::Feet), ("legs", mod_api::EquipmentSlot::Legs), ("chest", mod_api::EquipmentSlot::Chest), ("head", mod_api::EquipmentSlot::Head)] {
+        let Some(stack) = living.with_equipment(host, slot, |view| view.project()).flatten() else { continue };
+        let data = read_stack(&stack);
+        if data.count > 0 {
+            armor.push((name.to_string(), data));
+        }
+    }
+    let mut hands = Vec::new();
+    for (name, hand) in [("mainhand", mod_api::Hand::Main), ("offhand", mod_api::Hand::Off)] {
+        let Some(stack) = living.with_hand_item(host, hand, |view| view.project()).flatten() else { continue };
+        let data = read_stack(&stack);
+        if data.count > 0 {
+            hands.push((name.to_string(), data));
+        }
+    }
+    let climbing = living.is_climbing(host).unwrap_or(false);
+    let gliding = entity.pose(host) == Some("FALL_FLYING");
+    let on_climbable = entity.level(host).is_some_and(|level| mob_on_climbable(host, level, kind, feet, climbing, gliding));
+    Some(entity_events_v1::MobTick {
+        entity: entity_id as i32,
+        kind: kind.to_owned(),
+        dimension: dimension.to_owned(),
+        position,
+        velocity: entity.velocity(host).unwrap_or([0.0; 3]),
+        on_ground: entity.on_ground(host).unwrap_or(false),
+        in_water: entity.is_in_water(host).unwrap_or(false),
+        on_climbable,
+        climbing,
+        gliding,
+        armor,
+        hands,
+        effects: entity_effects(host, entity),
+    })
+}
+
 pub(crate) fn entity_tick_post(host: mod_api::HostSide, event: &mut mod_api::EntityTickPostEvent<'_>) {
     let mod_api::HostSide::Server(host) = host else { return };
     drain_effect_grants(host);
     fancy_stand_tick(host, event.entity, event.kind, true);
+    // A mob's own tick report, from the same post-tick telling: the pure
+    // family hears it only for mobs (a player's tick is its own event),
+    // and only when a callback listens.
+    if entity_events_v1::mob_tick_heard() && event.kind != "minecraft:player" {
+        if let Some(tick) = build_mob_tick(host, event.entity, event.kind, event.dimension) {
+            scoped_entities(host, event.dimension, || entity_events_v1::mob_tick(&tick));
+        }
+    }
     if !entity_events_v1::entity_tick_heard() {
         return;
     }

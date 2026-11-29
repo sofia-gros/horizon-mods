@@ -1263,6 +1263,11 @@ pub(crate) fn weapon_hit(hit: &WeaponHit) -> Vec<EffectGrant> {
     hit.effects.borrow_mut().drain(..).collect()
 }
 
+/// Whether any callback hears a weapon hit, so the host adapter builds the report only then.
+pub(crate) fn weapon_hit_heard() -> bool {
+    !WEAPON_HIT.is_empty()
+}
+
 /// What the callbacks decided about a shearing: whether it goes ahead, and the actions queued for the player.
 pub(crate) fn shear(attempt: &ShearAttempt) -> (bool, Vec<EntityAction>) {
     SHEAR.invoke(attempt);

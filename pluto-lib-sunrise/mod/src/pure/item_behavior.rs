@@ -245,6 +245,15 @@ pub(crate) fn bar_items() -> Vec<String> {
     items.values().filter(|behavior| behavior.bar.is_some()).map(|behavior| behavior.item.to_string()).collect()
 }
 
+/// The items that registered any behaviour at all. Bridges whose host
+/// attaches a part per item at registration time drain this list for the
+/// part methods that answer for the item as a whole (its wear, its
+/// inventory tick), which no single behaviour field names.
+pub(crate) fn behavior_items() -> Vec<String> {
+    let Ok(items) = registry().lock() else { return Vec::new() };
+    items.values().map(|behavior| behavior.item.to_string()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

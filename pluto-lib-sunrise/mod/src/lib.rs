@@ -251,6 +251,22 @@ impl mod_api::Hooks for Mod {
         hooks::living_knockback(event)
     }
 
+    fn critical_hit(&self, host: mod_api::HostSide, event: &mut mod_api::CriticalHitEvent<'_>) {
+        hooks::critical_hit(host, event);
+    }
+
+    fn living_get_projectile(&self, host: mod_api::HostSide, event: &mut mod_api::LivingGetProjectileEvent<'_>) {
+        hooks::living_get_projectile(host, event);
+    }
+
+    fn living_entity_use_item_tick(&self, host: mod_api::HostSide, event: &mut mod_api::LivingEntityUseItemTickEvent<'_>) -> mod_api::Flow {
+        hooks::living_entity_use_item_tick(host, event)
+    }
+
+    fn living_entity_use_item_stop(&self, host: mod_api::HostSide, event: &mut mod_api::LivingEntityUseItemStopEvent<'_>) -> mod_api::Flow {
+        hooks::living_entity_use_item_stop(host, event)
+    }
+
     fn player_fish(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerFishEvent<'_>) -> mod_api::Flow {
         hooks::player_fish(host, event)
     }
