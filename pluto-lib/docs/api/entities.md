@@ -200,7 +200,7 @@ assert_eq!(LivingEntityBehaviors::calculate_fall_damage(&query), None);
 
 ### `JumpPowerContext`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Owned data for a class jump-power query.
 
@@ -369,6 +369,8 @@ assert_eq!(LivingEntityBehaviors::attack_damage(&query), None);
 
 ### `MobSpawnInfo`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Owned spawn origin metadata: `entity_type: Identifier`, `dimension: Identifier`, `position: [f64; 3]` and backend `reason: String`. No temporary numeric entity ID is a handle here. Native source stores pending work in the Mob's owned Navigation, whose private fields avoid the pinned validator's prohibition on adding state to externally constructible Mob. The adapter also checks a Mob-owned identity token before writing equipment: a replacement world/entity with the same numeric ID cannot receive the old work. Consumed or aborted native state cannot be prepared again; render/network clones start without it. This source route still needs native attachment plan/validation.
 
 ```rust
@@ -380,6 +382,8 @@ assert_eq!(info.reason, "natural");
 ```
 
 ### `MobSpawnPreparation`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Borrowed pre-initialization view: spawn info, the mob RNG and owned gear reads. It deliberately has no gear writer. Backends provide implementations; retain copies, never this borrow.
 
@@ -435,6 +439,8 @@ fn held(view: &dyn MobSpawnPreparation) -> Result<Option<StackData>, String> { v
 
 ### `MobSpawnCompletion`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Post-inherited view extending `MobSpawnPreparation` with gear writes. Backends call it only after the whole inherited lifecycle; invoking a completion must not re-run finalization.
 
 ```rust
@@ -455,6 +461,8 @@ fn replace(view: &mut dyn MobSpawnCompletion, stack: StackData) -> Result<(), St
 
 ### `MobSpawnAction`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 `Box<dyn FnOnce(&mut dyn MobSpawnCompletion) -> Result<(), String> + Send + Sync>`. An owned once-only completion. Captures must be owned/static; the action is not cloned or saved and is dropped if its unpublished spawn is aborted.
 
 ```rust
@@ -465,6 +473,8 @@ drop(action); // abort: no completion runs
 
 ### `MobSpawnCallback`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Registers split-phase mob callbacks. No instance constructor; use `register`. Preparation runs in registration order, outside registry locks.
 
 ```rust
@@ -473,6 +483,8 @@ MobSpawnCallback::register(Identifier::parse("example:no_completion").unwrap(), 
 ```
 
 ### `MobSpawnCallback::register`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn register(id: Identifier, prepare: impl Fn(&mut dyn MobSpawnPreparation) -> Result<Option<MobSpawnAction>, String> + Send + Sync + 'static) -> Result<(), String>`. Duplicate IDs fail without replacement. `None` means no pending completion, not undoing RNG. Runtime/natural, normal/trial-spawner, patrol/raid, marked-structure and finalizing frog-conversion callers are source-wired but full caller review/native validation remain pending. Selected conversion completes before join and skips the later inherited-finalize call; unselected conversions retain native ordering. NBT-loaded spawner mobs, ordinary saved mobs and NBT summons without the native finalize marker do not select again. Registration alone does not make a game feature work.
 

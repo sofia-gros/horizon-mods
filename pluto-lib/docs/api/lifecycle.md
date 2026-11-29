@@ -55,7 +55,7 @@ ServerChunkEvents::CHUNK_LOAD.register(|chunk| {
 
 ### `ServerInfo`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 What the server callbacks learn about the server.
 
@@ -76,7 +76,7 @@ ServerLifecycleEvents::SERVER_STARTING.invoke(&ServerInfo { dedicated: true });
 
 ### `WorldTick`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A world (dimension) tick.
 
@@ -94,7 +94,7 @@ ServerTickEvents::END_WORLD_TICK.invoke(&WorldTick { dimension: "minecraft:the_n
 
 ### `ServerChunk`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A chunk of a world, as chunk callbacks receive it.
 
@@ -117,7 +117,7 @@ ServerChunkEvents::CHUNK_LOAD.register(|chunk: &ServerChunk| {
 
 ### `ServerLifecycleEvents`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The four server lifecycle events.
 
@@ -135,7 +135,7 @@ ServerLifecycleEvents::SERVER_STOPPING.register(|_| {});
 
 ### `ServerLifecycleEvents::SERVER_STARTING`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The server is about to start, before the world loads.
 
@@ -151,7 +151,7 @@ ServerLifecycleEvents::SERVER_STARTING.invoke(&ServerInfo { dedicated: false });
 
 ### `ServerLifecycleEvents::SERVER_STARTED`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The server has finished starting.
 
@@ -166,7 +166,7 @@ ServerLifecycleEvents::SERVER_STARTED.register(|server| println!("started, dedic
 
 ### `ServerLifecycleEvents::SERVER_STOPPING`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The server is about to stop.
 
@@ -182,7 +182,7 @@ ServerLifecycleEvents::SERVER_STOPPING.invoke(&ServerInfo { dedicated: true });
 
 ### `ServerLifecycleEvents::SERVER_STOPPED`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The server has finished its successful final save and teardown.
 
@@ -200,7 +200,7 @@ ServerLifecycleEvents::SERVER_STOPPED.register(|_| {});
 
 ### `ServerTickEvents`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Tick events, each running every game tick.
 
@@ -217,7 +217,7 @@ ServerTickEvents::END_SERVER_TICK.register(|_| {});
 
 ### `ServerTickEvents::START_SERVER_TICK`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Before the server runs a tick.
 
@@ -238,7 +238,7 @@ assert_eq!(TICKS.load(Ordering::Relaxed), 1);
 
 ### `ServerTickEvents::END_SERVER_TICK`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 After the server has run a tick.
 
@@ -254,7 +254,7 @@ ServerTickEvents::END_SERVER_TICK.invoke(&());
 
 ### `ServerTickEvents::START_WORLD_TICK`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Before a world (dimension) ticks.
 
@@ -269,7 +269,7 @@ ServerTickEvents::START_WORLD_TICK.invoke(&WorldTick { dimension: "minecraft:ove
 
 ### `ServerTickEvents::END_WORLD_TICK`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 After a world (dimension) ticked.
 
@@ -289,7 +289,7 @@ ServerTickEvents::END_WORLD_TICK.invoke(&WorldTick { dimension: "minecraft:overw
 
 ### `ServerChunkEvents`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The holder of the chunk load and unload events.
 
@@ -306,7 +306,7 @@ ServerChunkEvents::CHUNK_UNLOAD.register(|_| {});
 
 ### `ServerChunkEvents::CHUNK_LOAD`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A chunk loaded.
 
@@ -322,7 +322,7 @@ ServerChunkEvents::CHUNK_LOAD.invoke(&ServerChunk { dimension: "minecraft:overwo
 
 ### `ServerChunkEvents::CHUNK_UNLOAD`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A chunk unloaded.
 

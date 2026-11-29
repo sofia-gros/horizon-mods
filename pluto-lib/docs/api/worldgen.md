@@ -119,7 +119,7 @@ assert!(StructureTypeRegistry::decode(&id, &serde_json::Value::Null).unwrap().is
 
 ### `FeatureContext`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A borrowed placement context.
 
@@ -141,7 +141,7 @@ assert!(context.world.is_air(context.origin));
 
 ### `ConfiguredFeature`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 An immutable decoded configuration bound to its algorithm.
 
@@ -157,7 +157,7 @@ let _same_algorithm = configured.clone();
 
 ### `ConfiguredFeature::new`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Bind settings to generation.
 
@@ -175,7 +175,7 @@ let _configured = ConfiguredFeature::new(move |context| context.origin[1] < maxi
 
 ### `ConfiguredFeature::generate`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Run a decoded algorithm against the caller's context.
 
@@ -193,7 +193,7 @@ assert!(configured.generate(&mut FeatureContext { world: &mut world, origin: [0,
 
 ### `FeatureTypeRegistry`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A namespaced registry of feature codecs.
 
@@ -211,7 +211,7 @@ assert!(FeatureTypeRegistry::register(Identifier::parse("example:empty_patch").u
 
 ### `FeatureTypeRegistry::register`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Register or replace the type.
 
@@ -232,7 +232,7 @@ assert!(FeatureTypeRegistry::register(Identifier::parse("example:unit_feature").
 
 ### `FeatureTypeRegistry::generate`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Decode and execute.
 
@@ -254,7 +254,7 @@ assert_eq!(FeatureTypeRegistry::generate(&missing, &serde_json::Value::Null, &mu
 
 ### `TreeDecoration`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 One step for `BlockEditor::place_tree_with_plan`.
 
@@ -280,7 +280,7 @@ assert!(matches!(plan[1].clone(), TreeDecoration::Native(0)));
 
 ### `TreeDecoratorContext`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Borrowed tree positions and the generator's editor/RNG; the context cannot be retained by a decorator.
 
@@ -298,7 +298,7 @@ assert_eq!(context.leaves[0], [0, 65, 0]);
 
 ### `TreeDecorator`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 An immutable decoded algorithm.
 
@@ -313,7 +313,7 @@ let _snapshot = decorator.clone();
 
 ### `TreeDecorator::new`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Capture validated settings.
 
@@ -337,7 +337,7 @@ let _decorator = TreeDecorator::new(move |context| {
 
 ### `TreeDecorator::decorate`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Run against the supplied lists without decoding, registering or rearranging them.
 
@@ -354,7 +354,7 @@ assert_eq!(decorator.decorate(&mut TreeDecoratorContext { world: &mut world, log
 
 ### `TreeDecoratorTypeRegistry`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Namespaced codec registry for explicit tree-generator calls.
 
@@ -368,7 +368,7 @@ assert!(TreeDecoratorTypeRegistry::decode(&Identifier::parse("example:missing_de
 
 ### `TreeDecoratorTypeRegistry::register`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Register or replace a codec; false means the registry could not be written.
 
@@ -383,7 +383,7 @@ assert!(TreeDecoratorTypeRegistry::register(Identifier::parse("example:noop_deco
 
 ### `TreeDecoratorTypeRegistry::decode`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Return `Ok(None)` for unknown types, a decoded decorator for registered valid configuration, or `Err` for a codec/registry failure.
 
@@ -400,7 +400,7 @@ assert_eq!(TreeDecoratorTypeRegistry::decode(&id, &serde_json::Value::Null).err(
 
 ### `WorldgenBindings`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Ordered immutable configuration inputs once captured by a root override.
 
@@ -419,7 +419,7 @@ assert_eq!(copy.block_sets, bindings.block_sets);
 
 ### `RootPlacementWorld`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Extends `BlockEditor` with the two binding operations a root override can call: `matches_block_set` and `sample_state_provider`.
 
@@ -438,7 +438,7 @@ assert!(world.writes.is_empty());
 
 ### `RootPlacementContext`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A borrowed editor plus the current root position.
 
@@ -455,7 +455,7 @@ assert_eq!(context.pos, [-4, 64, 2]);
 
 ### `RootPlacement`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A decoded per-position root-write override plus binding descriptors.
 
@@ -470,7 +470,7 @@ let _copy = roots.clone();
 
 ### `RootPlacement::new`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Capture descriptors/settings.
 
@@ -487,7 +487,7 @@ let _roots = RootPlacement::new(WorldgenBindings::default(), move |_| Ok(Some(st
 
 ### `RootPlacement::bindings`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Read the original ordered descriptors; this does not bind registries, sample providers, access a world or draw random values.
 
@@ -505,7 +505,7 @@ assert!(roots.bindings().block_sets.is_empty());
 
 ### `RootPlacement::place`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Execute one position override.
 
@@ -524,7 +524,7 @@ assert!(world.writes.is_empty());
 
 ### `RootPlacementTypeRegistry`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Namespaced per-position root-override codecs.
 
@@ -539,7 +539,7 @@ assert!(RootPlacementTypeRegistry::decode(&Identifier::parse("example:missing_ro
 
 ### `RootPlacementTypeRegistry::register`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Register or replace a codec; false means the registry could not be written.
 
@@ -555,7 +555,7 @@ assert!(RootPlacementTypeRegistry::register(Identifier::parse("example:parent_ro
 
 ### `RootPlacementTypeRegistry::decode`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Returns `Ok(None)` for an unknown type, `Ok(Some(...))` for a decoded override, or `Err` for a codec/registry failure.
 
@@ -572,7 +572,7 @@ assert_eq!(RootPlacementTypeRegistry::decode(&id, &serde_json::Value::Null).err(
 
 ### `NativeTreeRoute`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A native tree configuration prepared for explicit placement: the configuration rewritten to the form the host tree codec accepts, the decoded root override (`roots`, when the root placer type is registered) and the decoration `plan` interleaving native and custom steps in configuration order.
 
@@ -593,7 +593,7 @@ assert!(route.roots.is_none() && route.plan.is_empty());
 
 ### `native_tree_route`
 
-![Horizon: unclassified](badges/horizon-unclassified.svg) ![Sunrise: unclassified](badges/sunrise-unclassified.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 Prepares a `minecraft:tree` configuration whose root placer or decorators use registered component types for `BlockEditor::place_tree_with_plan`: a registered root placer is decoded into the route's override and retagged to the native mangrove placer whose simulation it rides on, and registered decorators are decoded into custom plan steps and removed from the native decorator array.
 

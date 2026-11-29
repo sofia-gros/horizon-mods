@@ -118,6 +118,8 @@ ItemUseRegistry::register_stack(
 
 ### `ItemRegistry`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Access to owned registered-item prototype snapshots during server JSON reload callbacks. It has no instance constructor and does not read another world's defaults outside that scope.
 
 ```rust
@@ -126,6 +128,8 @@ assert!(ItemRegistry::snapshot().is_none()); // outside a server callback
 ```
 
 ### `ItemRegistry::snapshot`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn snapshot() -> Option<ItemRegistrySnapshot>`. Returns a cloneable immutable generation or `None` when capture/scope is unavailable. A captured empty item registry is a present snapshot with no items.
 
@@ -137,6 +141,8 @@ assert_eq!(retained.clone(), retained);
 
 ### `ItemRegistrySnapshot`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Owned, cloneable item defaults in `StackData` form. Clones share immutable storage; keeping one never refreshes it. Constructed only by the backend, not from guessed item names.
 
 ```rust
@@ -146,6 +152,8 @@ assert!(not_captured.is_none());
 ```
 
 ### `ItemRegistrySnapshot::default_stack`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn default_stack(&self, item: &Identifier) -> Option<StackData>`. Returns an owned prototype copy or `None` for an unknown item. Its damage is zero and count is one; maximum damage and typed custom NBT come from this generation's item definition. Other native components are outside this reduced representation.
 
@@ -158,6 +166,8 @@ if let Some(items) = ItemRegistry::snapshot() {
 ```
 
 ### `ItemRegistrySnapshot::crafting_remainder`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn crafting_remainder(&self, item: &Identifier) -> Result<Option<Identifier>, String>`. Returns `Ok(Some(id))` when this item's captured crafting default leaves another item, or `Ok(None)` when a known item has no crafting remainder. An unknown item or unavailable property capture returns `Err`; these cases are not negative answers. The returned identifier is owned. Retained snapshots never consult a newer registry.
 
@@ -177,6 +187,8 @@ if let Some(items) = ItemRegistry::snapshot() {
 
 ### `StandingAndWallBlockItem`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 Registers standing/wall placement metadata for an already declared item; it neither creates content nor copies rarity/components. Native application is currently a stub, so success means only that the declaration was accepted.
 
 ```rust
@@ -190,6 +202,8 @@ StandingAndWallBlockItem::register(
 ```
 
 ### `StandingAndWallBlockItem::register`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `register(item: Identifier, standing: Identifier, wall: Identifier, attachment: Direction) -> Result<(), String>` owns the declaration. The original constructor permits identical standing/wall block IDs, so this API does too. Duplicate items, a poisoned registry or registration after native binding collection return an error without replacing an earlier declaration. Collection freezes registration and supplies independent snapshots for resource-table resolution; there is no current native consumer. All six attachment directions are representable: the opposite is skipped, the attachment direction selects standing, and the others select the wall candidate. Ordinary heads/torches/signs use `Down`. A hanging sign's specialized native placement rules are not implied by choosing `Up` here.
 
@@ -585,6 +599,8 @@ assert_eq!(potion.remainder.unwrap().0.to_string(), "minecraft:glass_bottle");
 
 ### `EnderMaskContext`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 A query with `item: String`, `stack: Option<StackData>`, `wearer_uuid: Option<u128>` and `observer_entity: Option<u32>`. Missing context is not a fabricated empty stack or ID zero. `stack` is the helmet the wearer wore as of their last tick when it carries custom data (what a mod's own armor keeps its state in), and `None` otherwise.
 
 ```rust
@@ -595,6 +611,8 @@ assert!(query.stack.is_none());
 ```
 
 ### `MaxStackSizeContext`
+
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A query with `item: String` and `custom_data: NbtCompound` (the stack's own data, empty for none). The count is what is being decided, so it is not part of the query.
 
@@ -608,6 +626,8 @@ assert!(query.custom_data.contains_key("tank"));
 
 ### `ItemBehavior`
 
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
+
 Owned Minecraft item extension registration, cloneable without duplicating callback state.
 
 ```rust
@@ -618,6 +638,8 @@ let copy = behavior.clone();
 
 ### `ItemBehavior::new`
 
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
+
 `fn new(item: Identifier) -> ItemBehavior`. Starts with no overrides, preserving native queries.
 
 ```rust
@@ -626,6 +648,8 @@ let behavior = ItemBehavior::new(Identifier::parse("example:helmet").unwrap());
 ```
 
 ### `ItemBehavior::is_ender_mask`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn is_ender_mask(self, callback: impl Fn(&EnderMaskContext) -> Option<bool> + Send + Sync + 'static) -> ItemBehavior`. Sets an explicit answer or native delegation. The callback must be safe to invoke from the native AI query.
 
@@ -637,6 +661,8 @@ let behavior = ItemBehavior::new(Identifier::parse("example:visor").unwrap())
 
 ### `ItemBehavior::max_stack_size`
 
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
+
 `fn max_stack_size(self, callback: impl Fn(&MaxStackSizeContext) -> Option<u32> + Send + Sync + 'static) -> ItemBehavior`. The most items one stack of this item may hold, for the stack in the context; `None` delegates to the item's own maximum.
 
 ```rust
@@ -647,6 +673,8 @@ let behavior = ItemBehavior::new(Identifier::parse("example:tank").unwrap())
 
 ### `ItemBehaviors`
 
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
+
 Registry for item extension behaviors. Separate items register independently.
 
 ```rust
@@ -655,6 +683,8 @@ ItemBehaviors::register(ItemBehavior::new(Identifier::parse("example:visor").unw
 ```
 
 ### `ItemBehaviors::register`
+
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 `fn register(behavior: ItemBehavior) -> Result<(), String>`. Registers by item ID; duplicate or poisoned registry returns an error without replacing the first entry.
 
@@ -899,6 +929,8 @@ let _versatile = StackUse::new(UseAction::Block)
 
 ### `EnchantabilityContext`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 A per-stack enchantability query with `item` the item id and `custom_data` the stack's own custom data (empty for a stack that carries none). How readily the stack takes enchantments is read from `custom_data` for a tool whose materials decide it; 0 means the stack cannot be enchanted at a table at all.
 
 ```rust
@@ -913,6 +945,8 @@ assert!(query.custom_data.contains_key("material"));
 
 ### `ToolActionContext`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 A tool-action query with `item` the item id, `action` the action's name as NeoForge's `ToolActions` name it (lower case, such as `shears_dig`) and `custom_data` the stack's own custom data (empty for a stack that carries none).
 
 ```rust
@@ -924,6 +958,8 @@ assert!(query.custom_data.is_empty());
 ```
 
 ### `IndestructibleContext`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 A per-stack indestructibility query with `item: String` and `custom_data: NbtCompound` (the stack's own data, empty for none). A dropped stack answering true never takes environmental damage (fire, lava, cactus) and never ages out — the original's indestructible item entity, whose lifespan is unbounded and which is invulnerable to everything but the sources that bypass invulnerability. Only `Some(true)` changes anything.
 
@@ -937,6 +973,8 @@ assert!(query.custom_data.contains_key("indestructible"));
 
 ### `ItemBehavior::enchantability`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 `fn enchantability(self, callback: impl Fn(&EnchantabilityContext) -> Option<i32> + Send + Sync + 'static) -> ItemBehavior`. How readily a stack of this item takes enchantments; `None` delegates to the item's own value. A negative answer is treated as no answer.
 
 ```rust
@@ -949,6 +987,8 @@ let _ = behavior;
 
 ### `ItemBehavior::can_perform_action`
 
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+
 `fn can_perform_action(self, callback: impl Fn(&ToolActionContext) -> Option<bool> + Send + Sync + 'static) -> ItemBehavior`. Whether a stack of this item may perform the tool action in the context; `None` delegates to the item's own actions.
 
 ```rust
@@ -960,6 +1000,8 @@ let _ = behavior;
 ```
 
 ### `ItemBehavior::indestructible`
+
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
 
 `fn indestructible(self, callback: impl Fn(&IndestructibleContext) -> Option<bool> + Send + Sync + 'static) -> ItemBehavior`. Whether a dropped stack of this item is indestructible (see `IndestructibleContext`); `None` delegates to the item's own behaviour, and only a true answer changes anything.
 
