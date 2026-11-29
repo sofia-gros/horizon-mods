@@ -841,9 +841,11 @@ impl mod_api::MenuPart for PlutoMenuPart {
                 data: crate::hooks::compound_from_tag(view.nbt()),
                 items: (0..view.item_slots()).map(|slot| view.item_slot(slot as u32).and_then(|stack| stack.to_owned()).and_then(|stack| crate::hooks::slot_of(&stack))).collect(),
             };
-            let (data, items) = (&mut snapshot.data, &mut snapshot.items);
-            if screen_handler_api_v1::press(&self.key, snapshot.pos, event.context.id, data, items, &mut carried, &mut switch) {
-                let (data, items) = (snapshot.data.clone(), snapshot.items.clone());
+            // The handler works on clones, as in menu_quick_move: press()
+            // mutating the snapshot itself would leave commit() diffing the
+            // changed state against itself, and every write would be lost.
+            let (mut data, mut items) = (snapshot.data.clone(), snapshot.items.clone());
+            if screen_handler_api_v1::press(&self.key, snapshot.pos, event.context.id, &mut data, &mut items, &mut carried, &mut switch) {
                 snapshot.commit(&mut view, &data, &items);
             }
         });
