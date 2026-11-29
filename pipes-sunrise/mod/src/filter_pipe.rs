@@ -17,7 +17,7 @@ use crate::item_pipe::{tick_filtered, Around, PipeState};
 use pluto_lib::{
     BlockEntityTick, BlockEntityType, BlockEntityTypeRegistry, Direction, GhostSlot, Identifier, ItemSlot, MenuButton,
     Nbt, NbtCompound, NbtCompoundExt, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout,
-    SidedAccess, TransferMode,
+    SidedAccess, SlotRule, TransferMode,
 };
 
 /// The block entity's first filter slot; the six before it are the per-face inbox slots of
@@ -198,23 +198,31 @@ fn face_rect(face: Direction) -> [f32; 4] {
     [8.0 + (index % 2.0) * 18.0, 17.0 + (index / 2.0).floor() * 18.0, 16.0, 16.0]
 }
 
-/// The window's whitelist/blacklist button, on the right of the filter grid.
-const LIST_RECT: [f32; 4] = [124.0, 17.0, 44.0, 16.0];
+/// The window's whitelist/blacklist button, in the control column under the face squares.
+const LIST_RECT: [f32; 4] = [6.0, 76.0, 48.0, 16.0];
+
+/// How far the window's content sits from the panel's left edge: the control column (the
+/// face squares, the list button and the legend) hugs the panel's left edge, and the filter
+/// grid and the player's inventory live to its right.
+const COLUMN_SHIFT: f32 = 58.0;
 
 fn inside(at: [f32; 2], rect: [f32; 4]) -> bool {
     at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3]
 }
 
-/// The window's layout: the six inbox slots and the three spares are hidden (they are not
-/// the window's business), the nine filter slots sit in a 3x3 grid in the middle, and the
-/// player's inventory is at vanilla's place below.
+/// The window's layout: the panel is widened by the control column on its left edge; the
+/// six inbox slots and the three spares are hidden (they are not the window's business),
+/// the nine filter slots sit in a 3x3 grid right of the column, and the player's inventory
+/// sits below them, shifted by the same column. The window draws its own labels: the
+/// game's default label spots are fixed for the unwidened panel and would land on the
+/// column.
 fn layout() -> ScreenLayout {
-    let mut layout = ScreenLayout::new(176.0, 166.0);
+    let mut layout = ScreenLayout::new(176.0 + COLUMN_SHIFT, 166.0).with_own_labels().inventory_at(8.0 + COLUMN_SHIFT, 84.0);
     for _ in 0..FILTER_FIRST {
         layout = layout.hidden_slot();
     }
     for slot in 0..FILTER_SLOTS {
-        layout = layout.slot(62.0 + (slot % 3) as f32 * 18.0, 17.0 + (slot / 3) as f32 * 18.0);
+        layout = layout.slot(62.0 + COLUMN_SHIFT + (slot % 3) as f32 * 18.0, 17.0 + (slot / 3) as f32 * 18.0);
     }
     for _ in 0..SLOT_COUNT - FILTER_FIRST - FILTER_SLOTS {
         layout = layout.hidden_slot();
@@ -226,7 +234,16 @@ fn layout() -> ScreenLayout {
 /// the list, green passes everything, red passes nothing) with the face's initial, the mode's
 /// initial under it, and the list button naming the list's kind. The modes arrive through
 /// the menu's data slots, which the ticker mirrors from the saved data every tick.
+///
+/// The canvas paints in absolute GUI pixels and `draw.origin` is the window's top left, so
+/// every window-relative rect is shifted by the origin before it is painted — the rects
+/// themselves stay window-relative and shared with `click`, whose press point already
+/// arrives window-relative. (Without the shift the controls painted at the display's top
+/// left, far from the centred window, while the presses were tested against the window.)
 fn draw(draw: &mut ScreenDraw<'_>) {
+    let origin = draw.origin;
+    let rect_at = |rect: [f32; 4]| [rect[0] + origin[0], rect[1] + origin[1], rect[2], rect[3]];
+    let point_at = |point: [f32; 2]| [point[0] + origin[0], point[1] + origin[1]];
     let mode = |index: usize| FaceMode::from_code(draw.data.get(index).copied().unwrap_or(0));
     for face in Direction::ALL {
         let rect = face_rect(face);
@@ -235,19 +252,23 @@ fn draw(draw: &mut ScreenDraw<'_>) {
             FaceMode::Open => 0xFF3F7A3F,
             FaceMode::Closed => 0xFF8A2F2F,
         };
-        draw.canvas.fill(rect, colour);
-        draw.canvas.text(&face.name()[..1].to_uppercase(), [rect[0] + 5.0, rect[1] + 1.0], 0xFFFFFF, false);
+        draw.canvas.fill(rect_at(rect), colour);
+        draw.canvas.text(&face.name()[..1].to_uppercase(), point_at([rect[0] + 5.0, rect[1] + 1.0]), 0xFFFFFF, false);
         let initial = match mode(face_index(face)) {
             FaceMode::Filter => "F",
             FaceMode::Open => "O",
             FaceMode::Closed => "X",
         };
-        draw.canvas.text(initial, [rect[0] + 5.0, rect[1] + 9.0], 0xFFFFFF, false);
+        draw.canvas.text(initial, point_at([rect[0] + 5.0, rect[1] + 9.0]), 0xFFFFFF, false);
     }
-    draw.canvas.fill(LIST_RECT, 0xFF404040);
+    draw.canvas.fill(rect_at(LIST_RECT), 0xFF404040);
     let list = if draw.data.get(LIST_BUTTON as usize).copied().unwrap_or(0) != 0 { "Black" } else { "White" };
-    draw.canvas.text(list, [LIST_RECT[0] + 4.0, LIST_RECT[1] + 4.0], 0xFFFFFF, false);
-    draw.canvas.text("F filter  O open  X shut", [8.0, 74.0], 0x404040, false);
+    draw.canvas.text(list, point_at([LIST_RECT[0] + 4.0, LIST_RECT[1] + 4.0]), 0xFFFFFF, false);
+    draw.canvas.text("F filter", point_at([8.0, 100.0]), 0x404040, false);
+    draw.canvas.text("O open", point_at([8.0, 110.0]), 0x404040, false);
+    draw.canvas.text("X shut", point_at([8.0, 120.0]), 0x404040, false);
+    draw.canvas.text("Filter Pipe", point_at([8.0 + COLUMN_SHIFT, 6.0]), 0x404040, false);
+    draw.canvas.text("Inventory", point_at([8.0 + COLUMN_SHIFT, 72.0]), 0x404040, false);
 }
 
 /// Answers which of the window's own controls a press over no slot is on: a face square is
@@ -319,6 +340,14 @@ pub fn register() {
             }),
     );
     let mut window = ScreenHandlerType::new(block, layout()).on_draw(draw).on_click(click).on_button(on_button);
+    // A ghost sample is data, never a stack: the game's own routing (a shift-clicked stack
+    // looking for a home, a drag) must never place a real stack into a sample slot —
+    // samples are registered only through the ghost clicks below.
+    window = window.on_slot_rule(|rule: &mut SlotRule<'_>| {
+        if (FILTER_FIRST..FILTER_FIRST + FILTER_SLOTS).contains(&rule.slot) {
+            rule.may_place = false;
+        }
+    });
     // The sample slots are ghost slots: a click registers the clicked item as the
     // sample and consumes nothing, an empty or right click clears it, and the
     // callback mirrors the sample into the saved data, where FilterState reads

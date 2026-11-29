@@ -825,6 +825,11 @@ impl mod_api::MenuPart for PlutoMenuPart {
         screen_handler_api_v1::menu_clicked(event.uuid, event.window, event.slot, event.button, event.mode);
         if self.dispatch_slot_click(host, event) {
             mod_api::Flow::Cancel
+        } else if screen_handler_api_v1::is_ghost_slot(&self.key, event.slot as usize) {
+            // A ghost slot's sample is data, never a stack: a click the slot
+            // dispatch did not claim (a mode with no slot action — clone,
+            // drag, pick-all) must not fall to the engine's stack moving.
+            mod_api::Flow::Cancel
         } else {
             mod_api::Flow::Continue
         }

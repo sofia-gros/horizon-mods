@@ -995,13 +995,27 @@ pub(crate) fn excluded_from_pick_all(block: &str, slot: usize) -> bool {
     ScreenHandlerRegistry::get(block).is_some_and(|handler| handler.pick_all_exclusions.contains(&slot) || handler.ghost_slots.contains_key(&slot))
 }
 
+/// Whether `slot` of the window of `block` is a ghost (filter) slot: the
+/// sample it shows is data, never a real stack, so a click on it must never
+/// fall to the engine's own stack moving, even in a mode the slot dispatch
+/// has no action for (clone, drag, pick-all).
+pub(crate) fn is_ghost_slot(block: &str, slot: usize) -> bool {
+    ScreenHandlerRegistry::get(block).is_some_and(|handler| handler.ghost_slots.contains_key(&slot))
+}
+
 pub(crate) fn slot_click(block: &str, slot: usize, action: SlotAction) -> Option<SlotClickHandler> {
     let handler = ScreenHandlerRegistry::get(block)?;
     if let Some(explicit) = handler.slot_clicks.get(&(slot, action)) {
         return Some(explicit.clone());
     }
-    if action != SlotAction::Pickup {
+    if !handler.ghost_slots.contains_key(&slot) {
         return None;
+    }
+    if action != SlotAction::Pickup {
+        // A ghost slot's sample is data, not a stack: every other operation
+        // is claimed and changes nothing, so no engine path (quick move,
+        // swap, throw) can move the sample's shown stack as if it were real.
+        return Some(Arc::new(|_: &mut SlotClick<'_>| {}));
     }
     let ghost = handler.ghost_slots.get(&slot)?.clone();
     Some(Arc::new(move |click: &mut SlotClick<'_>| {
@@ -1584,7 +1598,7 @@ mod tests {
         assert_eq!(max, 64, "a plain slot keeps the rule's cap");
         assert!(excluded_from_pick_all("test:ghost_rules", 0), "double-click collection must never harvest the sample");
         assert!(!excluded_from_pick_all("test:ghost_rules", 1));
-        assert!(slot_click("test:ghost_rules", 0, SlotAction::Swap).is_none(), "other actions on a ghost slot stay native");
+        assert!(slot_click("test:ghost_rules", 0, SlotAction::Swap).is_some(), "other actions on a ghost slot are claimed, never native");
         assert!(slot_click("test:ghost_rules", 1, SlotAction::Pickup).is_none(), "a plain slot has no click handler");
         // With no rule at all the cap still applies and may_place is untouched.
         ScreenHandlerRegistry::register(
@@ -1593,6 +1607,27 @@ mod tests {
         let (mut may, mut max) = (true, 64);
         slot_rules("test:ghost_no_rule", 0, "minecraft:diamond", 1, &mut may, &mut max);
         assert!(may && max == 1);
+    }
+
+    #[test]
+    fn non_pickup_actions_on_a_ghost_slot_are_claimed_and_change_nothing() {
+        ScreenHandlerRegistry::register(
+            ScreenHandlerType::new(Identifier::parse("test:ghost_claim").unwrap(), ScreenLayout::new(176.0, 166.0).slot(8.0, 8.0)).ghost_slot(0),
+        );
+        assert!(is_ghost_slot("test:ghost_claim", 0));
+        assert!(!is_ghost_slot("test:ghost_claim", 1));
+        for action in [SlotAction::QuickMove, SlotAction::Swap, SlotAction::Throw] {
+            let handler = slot_click("test:ghost_claim", 0, action).expect("a ghost slot claims every action");
+            let mut menu = FakeMenu {
+                slots: vec![Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 1))],
+                carried: Some(ItemSlot::new(Identifier::parse("minecraft:emerald").unwrap(), 3)),
+            };
+            let mut data = NbtCompound::new();
+            let player = super::super::player_api::ServerPlayer { uuid: 7, name: "ghost-tester".to_string() };
+            handler(&mut SlotClick { pos: [1, 2, 3], player: &player, authoritative: true, slot: 0, button: 0, action, data: &mut data, menu: &mut menu });
+            assert_eq!(menu.stack(0), Some(ItemSlot::new(Identifier::parse("minecraft:diamond").unwrap(), 1)), "the sample is untouched");
+            assert_eq!(menu.carried().map(|s| s.count), Some(3), "the cursor stack is untouched");
+        }
     }
 
     #[test]
