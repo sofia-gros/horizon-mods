@@ -3496,6 +3496,27 @@ impl EntityOps for HostEntities {
         entity.push(host, delta)
     }
 
+    fn leave_ground(&mut self, id: u64) -> bool {
+        // No host call lifts a player, starts a spin or ignites a creeper:
+        // the request rides the shared crate's queue to the game's entity
+        // drain, which applies it at the head of its rider
+        // synchronisation through the game's own paths
+        // (pluto-entity-push-access / pluto-entity-ignite-access). The
+        // answer is the queue's: taken, not yet applied.
+        let Some(entity) = self.push_target(id) else { return false };
+        pluto_api::entity_requests::request_leave_ground(&self.dimension, entity)
+    }
+
+    fn spin_attack(&mut self, id: u64) -> bool {
+        let Some(entity) = self.push_target(id) else { return false };
+        pluto_api::entity_requests::request_spin_attack(&self.dimension, entity)
+    }
+
+    fn ignite_creeper(&mut self, id: u64) -> bool {
+        let Some(entity) = self.push_target(id) else { return false };
+        pluto_api::entity_requests::request_ignite_creeper(&self.dimension, entity)
+    }
+
     fn add_effect(&mut self, id: u64, effect: &str, duration: i32, amplifier: u8) -> bool {
         let host = self.host.get();
         let Ok(id) = u32::try_from(id) else { return false };

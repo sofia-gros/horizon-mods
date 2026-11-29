@@ -55,6 +55,11 @@ pub fn drain(game: &mut Game<'_>) {
             }
         }
     }
+    // The bridge's own ignite requests arrive through the shared crate's
+    // queue (pluto_api::entity_requests): the mod API's host surface has
+    // no ignite call, so the bridge cannot queue them here directly.
+    // They apply after this game's own queue, in their request order.
+    pending.extend(pluto_lib::pluto_api::entity_requests::take_ignites(dimension));
     for entity in pending {
         apply(game, entity);
     }

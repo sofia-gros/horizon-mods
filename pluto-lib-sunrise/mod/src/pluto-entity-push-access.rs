@@ -104,6 +104,15 @@ pub fn drain(game: &mut Game<'_>) {
             }
         }
     }
+    // The bridge's own lift and spin requests arrive through the shared
+    // crate's queue (pluto_api::entity_requests): the mod API's host
+    // surface has no call for them, so the bridge cannot queue them here
+    // directly. They apply after this game's own queue, in their request
+    // order.
+    pending.extend(pluto_lib::pluto_api::entity_requests::take_motion(dimension).into_iter().map(|request| match request {
+        pluto_lib::pluto_api::entity_requests::MotionRequest::LeaveGround(entity) => PushRequest::LeaveGround { entity },
+        pluto_lib::pluto_api::entity_requests::MotionRequest::SpinAttack(entity) => PushRequest::SpinAttack { entity },
+    }));
     for request in pending {
         apply(game, request);
     }
