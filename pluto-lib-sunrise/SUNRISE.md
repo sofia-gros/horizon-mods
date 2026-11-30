@@ -1698,3 +1698,12 @@ verification is the PC native-build gate's.
   first-access sync policy and refuses a later access under the
   other policy, as the pure contract prescribes ("one ID has one
   policy: using both synced and unsynced handles refuses access").
+
+Correction (same day): the B7/B8 commit above landed before its
+queued verification finished and carried three wrong facade paths
+(atlas_sprite's name is &str; ModBlockEntityFields lives at
+mod_api::item::containers; RenderAssets is reached via
+host.render_assets()). Commit 9d4ba1881 corrects them; the whole
+tranche was then re-verified fresh against the committed tree:
+cargo check clean, pluto-api 47/47, mod-pluto_lib --lib 393/393,
+Horizon pluto-lib-newapi --lib 439/439.
