@@ -102,7 +102,7 @@ impl mod_api::Hooks for Mod {
 
     fn attack_entity(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::AttackEntityEvent<'_>) -> mod_api::Flow {
         let _ = host;
-        hooks::attack_entity(event)
+        hooks::attack_entity(host, event)
     }
 
 

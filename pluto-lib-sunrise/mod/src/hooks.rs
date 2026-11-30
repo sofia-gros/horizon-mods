@@ -300,7 +300,29 @@ fn attachment_map(host: &mut dyn mod_api::ServerHost, holder: Holder, sync: bool
     }
 }
 
+/// The sync policy each attachment id was first accessed under. The pure
+/// contract gives one id one policy — using both synced and unsynced
+/// handles refuses access — but the bridge keeps the two stores apart,
+/// so without this record the same id could live in both stores under
+/// different policies and neither access would ever refuse.
+static ATTACHMENT_POLICIES: std::sync::Mutex<Option<std::collections::BTreeMap<String, bool>>> = std::sync::Mutex::new(None);
+
+fn attachment_policy_allows(id: &str, sync: bool) -> bool {
+    let Ok(mut guard) = ATTACHMENT_POLICIES.lock() else { return false };
+    let policies = guard.get_or_insert_with(Default::default);
+    match policies.get(id) {
+        Some(&declared) => declared == sync,
+        None => {
+            policies.insert(id.to_owned(), sync);
+            true
+        }
+    }
+}
+
 fn attachment_read(host: &mut dyn mod_api::ServerHost, holder: Holder, id: &str, sync: bool) -> Option<String> {
+    if !attachment_policy_allows(id, sync) {
+        return None;
+    }
     let map = attachment_map(host, holder, sync)?;
     match map.get(id) {
         Some(serde_json::Value::String(text)) if !text.is_empty() => Some(text.clone()),
@@ -309,6 +331,9 @@ fn attachment_read(host: &mut dyn mod_api::ServerHost, holder: Holder, id: &str,
 }
 
 fn attachment_write(host: &mut dyn mod_api::ServerHost, holder: Holder, id: &str, json: &str, sync: bool) -> bool {
+    if !attachment_policy_allows(id, sync) {
+        return false;
+    }
     let Some(key) = json_key(sync) else { return false };
     let Some(mut map) = attachment_map(host, holder, sync) else { return false };
     map.insert(id.to_owned(), serde_json::Value::String(json.to_owned()));
@@ -3794,11 +3819,18 @@ pub(crate) fn entity_leave_level(host: &mut dyn mod_api::ServerHost, event: &mut
     scoped(host, || entity_events_v1::entity_unloaded(event.entity, event.kind, event.dimension));
 }
 
-pub(crate) fn attack_entity(event: &mut mod_api::AttackEntityEvent<'_>) -> mod_api::Flow {
-    // Sunrise's attack hook names the acting player only through the host's acting player
-    // (see the hook's doc), which this body does not need: the pure event starts with no
-    // held stack, as the Horizon's ambient read has no equivalent in the event itself.
-    entity_events_v1::attack_started(event.entity, None);
+pub(crate) fn attack_entity(host: &mut dyn mod_api::ServerHost, event: &mut mod_api::AttackEntityEvent<'_>) -> mod_api::Flow {
+    // The hook names the acting player only through the host's acting
+    // player (the hook's own doc); the pure attack event starts with
+    // that player's held stack, as its contract asks.
+    let held = host
+        .players()
+        .acting_player()
+        .and_then(|player| host.living(player.entity()))
+        .and_then(|living| living.with_equipment(host, mod_api::EquipmentSlot::MainHand, |view| view.project()).flatten())
+        .filter(|stack| stack.count() > 0)
+        .map(|stack| read_stack(&stack));
+    entity_events_v1::attack_started(event.entity, held);
     cancel_if(events_interaction_v0::attack_entity(event.entity, event.kind, event.pos))
 }
 
