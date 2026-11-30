@@ -44,7 +44,9 @@ fn provider_for(block: &str) -> Option<Provider> {
 }
 
 /// Cheap host preflight: do not decode/copy state properties for an unregistered block.
-pub(crate) fn has_block_provider(block: &str) -> bool {
+/// Public for the woven block-colours module (`pluto-block-colors`), which
+/// installs this registry as its provider in the game crate.
+pub fn has_block_provider(block: &str) -> bool {
     BLOCKS.read().ok().is_some_and(|all| all.contains_key(block))
 }
 
@@ -55,7 +57,8 @@ pub(crate) fn provided_blocks() -> Vec<String> {
 }
 
 /// Translate host-owned state data only after finding a provider. Call mod code without holding the registry lock.
-pub(crate) fn block_color_from_host(
+/// Public for the woven block-colours module, like [`has_block_provider`].
+pub fn block_color_from_host(
     block: &str,
     properties: &std::collections::BTreeMap<String, String>,
     pos: Option<BlockPos>,
