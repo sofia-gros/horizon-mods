@@ -697,7 +697,7 @@ impl BlockEntityCanvas for DrawCanvas<'_> {
         // id (RenderAssets::model); the draw context then draws the
         // resolved reference under the canvas's pose.
         let Some(id) = mod_api::Identifier::parse_namespaced(model) else { return false };
-        let Ok(reference) = self.host.model(&id) else { return false };
+        let Ok(reference) = self.host.render_assets().model(&id) else { return false };
         self.draw.model(reference, tint).is_ok()
     }
 
@@ -1387,7 +1387,7 @@ impl ScreenCanvas for GuiCanvas<'_> {
         // The packed-atlas call lives on the checked GUI canvas the draw
         // context lends; a one-call group commits on Ok, and a missing
         // sprite draws nothing, as the pure contract prescribes.
-        let _ = self.draw.draw_gui(&mut |canvas| canvas.atlas_sprite(name.to_owned(), dst, argb));
+        let _ = self.draw.draw_gui(&mut |canvas| canvas.atlas_sprite(name, dst, argb));
     }
 
     fn scene(&mut self, rect: [f32; 4], blocks: &[screen_handler_api_v1::SceneBlock], view: &screen_handler_api_v1::SceneView) {
@@ -1401,7 +1401,7 @@ impl ScreenCanvas for GuiCanvas<'_> {
                 None => None,
                 Some(entity) => {
                     let Some(id) = mod_api::Identifier::parse_namespaced(&entity.block.to_string()) else { return };
-                    Some(mod_api::SceneBlockEntity::new(id, mod_api::ModBlockEntityFields {
+                    Some(mod_api::SceneBlockEntity::new(id, mod_api::item::containers::ModBlockEntityFields {
                         nbt: crate::hooks::compound_to_tag(&entity.data),
                         items: entity.items.iter().map(|slot| crate::hooks::native_slot(slot.clone())).collect(),
                         data: Vec::new(),
