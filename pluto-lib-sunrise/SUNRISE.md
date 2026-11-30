@@ -1588,3 +1588,113 @@ and their type verification is the PC gate's.
   `behavior_items()`. Horizon tree: the pure additions are mirrored;
   its bridge already wires `damage_item` (rows #128/#6) and its own
   row programme owns the remaining bridge wiring there.
+
+## Wave-2 tranche 2 (2026-11-30, branch `v110/integration`): A1 / A3 / A9 remainders, B1–B15
+
+Connection pass over the mock re-audit's remaining groups, at pin
+ba1f24e4ad41. Verification (agent VM, scoped): `cargo check` for
+`mod-pluto_lib` + `pluto-api` clean; `pluto-api` tests 47/47;
+`mod-pluto_lib --lib` 393/393; Horizon `pluto-lib-newapi --lib`
+439/439. Woven game-side edits are parse-checked here; their type
+verification is the PC native-build gate's.
+
+- **A1 remainder — proven no route.** The generated HookId enum has
+  exactly two packet hooks, ClientPacket and ClientPacketSend, both
+  client-side; `networking_api_v1::from_client` still has no possible
+  bridge caller. Gap already filed upstream: #6986.
+- **A3 remainder — broadcast_item_break connected; stop_use stays
+  Inert (proven).** The animate flush is in the active manifest and
+  called from two active seams, but the bridge could not name the
+  game-side queues; the break now travels a new shared-crate queue
+  (`pluto_api::player_requests`, the tranche-1 A4 pattern), pushed by
+  the bridge and drained by `pluto-player-animate-access`. stop_use:
+  its flush module and its only calling injection are both in
+  `sunrise-quarantine.toml`, so nothing applies a queued stop in the
+  shipped build; wiring the bridge push would answer "taken" while
+  nothing happens (a new Class A). Upstream #7155 covers the ask.
+- **A9 remainder — all four proven no route for HostWorld.**
+  LevelWriteHost is lent only to BlockPart dispatches; a LevelRef has
+  no path to it, and draining the pure queues from Part dispatches
+  would be dimension-opportunistic. schedule_block_tick: upstream fix
+  merged (#6125/#6215), lands with the next SDK. use_block: no use
+  re-dispatch exists on any host surface (#7157). brush_block /
+  brush_fallback_sound: the flush is quarantined like A3's (#7158/#7159).
+- **B1 — connected for 10 of 12 EntityAction variants** in both apply
+  paths (shared `apply_entity_action`), and weapon-hit actions are
+  now queued at the hit and drained at entity_tick_post instead of
+  being taken and dropped. Target semantics corrected: in player
+  contexts the callbacks name the player as Attacker. Still
+  unapplied, with reasons in code: EditStackData (its mob half needs
+  the living equipment write the host lends only inside its own
+  passes) and MultiplyAttribute (its fold is stateful ratio
+  bookkeeping no part of the bridge keeps yet).
+- **B2 — connected.** The wearer queues (self effects, counter
+  damage, wearer actions) are flushed at player_tick_post, as their
+  pure side was written to expect.
+- **B3 — proven no route.** PendingChildEditor's write set has no
+  set_no_ai / set_invulnerable, and no host read of an equipment drop
+  chance exists (only the drop-chance hook writes one), so the split
+  head's 0.085 stands. New filing needed: "PendingChildEditor: add
+  set_no_ai / set_invulnerable writes (and an equipment drop-chance
+  read for split inheritance)".
+- **B4 — connected (7 of 8).** ClientBlockView answers from its
+  LevelRef: block_face_sturdy, the merged-tag service, per-layer
+  brightness with get_sky_darken, fluid_state, is_loaded in the level
+  view's five-point pattern, visit_block_collision, the level height
+  range; is_water gained the waterlogged half. light_passes_up stays
+  false: propagates_skylight_down sits on the BlockStates table, lent
+  only through LevelHost.
+- **B5 — connected.** A `menu_handler_key` resolver lets item menus
+  (handler key = the menu id itself, per declared_menus) hear
+  key/char/scroll and forget their state on close; block-entity menus
+  resolve as before.
+- **B6 — verified non-gap.** The factory carries every field the pure
+  ScreenLayout expresses; the native label fields are positions whose
+  None is the vanilla default, and the pure API has no recipe-book
+  concept to name.
+- **B7 remainder — connected.** GuiCanvas::atlas_sprite goes through
+  the draw context's checked GUI canvas (draw_gui); scene goes
+  through draw_scene with states resolved via the host's state-id
+  service. The map face stays the pure default (its texture's slot
+  name is the game's internal assignment; colours are server-side).
+- **B8 — model connected; client_data proven no route.**
+  RenderAssets::model resolves a registered model by id on the
+  client host, so DrawCanvas::model draws it. client_data: the
+  transient store is keyed by BlockEntityRef, the submit event's
+  data view exposes no handle, and no client surface lends one by
+  position.
+- **B9 — connected.** The woven pluto-block-colors provider was
+  never installed in the split build (set_provider had no callers);
+  the module now lazily installs the pure colour registry on first
+  use, naming the two registry helpers widened to pub for it (both
+  editions, same shape). Woven half parse-verified; PC gate owns its
+  type check.
+- **B10 — proven no route.** BlockMetadata reads a property by name
+  only and exposes no name enumeration; the tint callbacks receive
+  no host, so a state's full property map cannot be built at the
+  tint surface. New filing needed: "BlockMetadata: expose a state's
+  property names (or a canonical state string) so tint sources can
+  forward full state properties".
+- **B11 remainder — proven no route.** LevelWriteHost has no
+  destroy-with-drops and no feature placement (nor does any vocab
+  surface at the pin); RandomEdit's LevelRandomHost is LevelHost +
+  random only. New filings needed: "LevelWriteHost: add a
+  destroy-with-drops call (break_block)" and "LevelWriteHost: add
+  configured-feature placement (place_feature)".
+- **B12 — proven no route.** The only language read in mod_api is
+  the local client's own (ClientSession::client_language);
+  HostOps::language is a server-side per-player query with no
+  surface at the pin.
+- **B13 — connected.** attack_entity takes the Part's host and
+  starts the pure attack event with the acting player's held
+  (main-hand) stack.
+- **B14 — proven no route.** ServerReloadContext is a files-only
+  view; no host service enumerates registry entries/tags as a
+  reload snapshot, so the pure reload context's registry half stays
+  empty. New filing needed: "ServerReloadContext (or a host
+  service): expose registry entries and tags as a reload snapshot
+  for reload listeners".
+- **B15 — connected.** The attachment funnel records each id's
+  first-access sync policy and refuses a later access under the
+  other policy, as the pure contract prescribes ("one ID has one
+  policy: using both synced and unsynced handles refuses access").
