@@ -638,6 +638,13 @@ struct DrawCanvas<'a> {
 }
 
 impl BlockEntityCanvas for DrawCanvas<'_> {
+    // The pure client_data is the client tick's transient store for this
+    // entity; that store is keyed by the entity's BlockEntityRef, and the
+    // submit event's data view exposes no handle (id/kind/data/nbt/items
+    // only), nor does any client host surface lend a reference by
+    // position — so the transient cannot be reached from a submit.
+    fn client_data(&self) -> Option<&NbtCompound> { None }
+
     fn state_property(&self, name: &str) -> Option<String> {
         self.host.block_state_string(self.state).and_then(|text| parse_state_text(&text).1.get(name).cloned())
     }
@@ -685,11 +692,13 @@ impl BlockEntityCanvas for DrawCanvas<'_> {
         self.draw.item(&stack, native_display_context(context), None, 0)
     }
 
-    fn model(&mut self, _model: &str, _tint: u32) -> bool {
-        // A native ModelRef is issued when models are registered at resource
-        // load; there is no name lookup at draw time, so a by-name model is
-        // not drawable through this surface (recorded for the L5 list).
-        false
+    fn model(&mut self, model: &str, tint: u32) -> bool {
+        // The host's render-assets service resolves a registered model by
+        // id (RenderAssets::model); the draw context then draws the
+        // resolved reference under the canvas's pose.
+        let Some(id) = mod_api::Identifier::parse_namespaced(model) else { return false };
+        let Ok(reference) = self.host.model(&id) else { return false };
+        self.draw.model(reference, tint).is_ok()
     }
 
     fn bake_layer(&mut self, layer: &str) -> Option<block_entity_renderer_api_v1::ModelPart> {
@@ -1321,7 +1330,7 @@ impl mod_api::MenuScreenFactory for PlutoMenuScreenFactory {
         Some(screen
             .with_draw(move |host, frame, draw| {
                 {
-                    let mut canvas = GuiCanvas { draw: &mut *draw };
+                    let mut canvas = GuiCanvas { draw: &mut *draw, host };
                     screen_handler_api_v1::draw(&draw_key, frame.origin, frame.data, [frame.pointer[0] as f32, frame.pointer[1] as f32], &mut canvas);
                 }
                 flush_queued_previews(host, draw);
@@ -1339,18 +1348,28 @@ impl mod_api::MenuScreenFactory for PlutoMenuScreenFactory {
 
 /// A pure [`ScreenCanvas`] over the game's menu drawing surface. Sprites are
 /// the GUI atlas's (the surface's own sprite call); the block/item atlas
-/// sprite call has no native counterpart and stays the pure default (nothing
-/// drawn), as do the 3D scene calls. A living preview cannot be drawn from
-/// the canvas either — making the figure needs the host — so it queues for
-/// the flush at the end of the draw (see [`flush_queued_previews`]). The map
-/// face stays the pure default too: at this pin the face's texture sits in
-/// the GUI atlas under a slot name the game assigns internally
-/// (`sunrise/map<slot>`), the slot-to-map assignment is not exposed, and the
-/// map's colours are readable only on the server — no client canvas surface
-/// addresses a filled map's face (the `pluto-map-face-flush` gap, recorded
-/// in REDUCED-LEDGER.md).
+/// sprite goes through the checked GUI canvas the draw context lends
+/// (`draw_gui`), and a scene through the context's own scene call. A living
+/// preview cannot be drawn from the canvas either — making the figure needs
+/// the host — so it queues for the flush at the end of the draw (see
+/// [`flush_queued_previews`]). The map face stays the pure default: at this
+/// pin the face's texture sits in the GUI atlas under a slot name the game
+/// assigns internally (`sunrise/map<slot>`), the slot-to-map assignment is
+/// not exposed, and the map's colours are readable only on the server — no
+/// client canvas surface addresses a filled map's face (the
+/// `pluto-map-face-flush` gap, recorded in REDUCED-LEDGER.md).
 struct GuiCanvas<'a> {
     draw: &'a mut dyn mod_api::DrawContext,
+    host: &'a dyn mod_api::ClientHost,
+}
+
+impl GuiCanvas<'_> {
+    /// A pure block state resolved to the game's own state handle
+    /// through the host's state-id service over the state's canonical
+    /// text form, as the submit canvas's own `block` draw does.
+    fn native_scene_state(&self, state: &crate::pure::world_api_v1::BlockState) -> Option<mod_api::BlockState> {
+        self.host.block_state_id(&state.to_string())
+    }
 }
 
 impl ScreenCanvas for GuiCanvas<'_> {
@@ -1362,6 +1381,38 @@ impl ScreenCanvas for GuiCanvas<'_> {
 
     fn sprite_tinted(&mut self, name: &str, src: [f32; 4], _sheet: [f32; 2], dst: [f32; 4], argb: u32) -> bool {
         self.draw.sprite(name, src, dst, Some(argb))
+    }
+
+    fn atlas_sprite(&mut self, name: &str, dst: [f32; 4], argb: u32) {
+        // The packed-atlas call lives on the checked GUI canvas the draw
+        // context lends; a one-call group commits on Ok, and a missing
+        // sprite draws nothing, as the pure contract prescribes.
+        let _ = self.draw.draw_gui(&mut |canvas| canvas.atlas_sprite(name.to_owned(), dst, argb));
+    }
+
+    fn scene(&mut self, rect: [f32; 4], blocks: &[screen_handler_api_v1::SceneBlock], view: &screen_handler_api_v1::SceneView) {
+        // A scene block whose state the game's table cannot resolve makes
+        // the whole scene undrawable (draw_scene refuses per block), so
+        // the pure default — nothing drawn — stands for that scene.
+        let mut native_blocks: Vec<mod_api::SceneBlock> = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let Some(state) = self.native_scene_state(&block.block) else { return };
+            let entity = match &block.entity {
+                None => None,
+                Some(entity) => {
+                    let Some(id) = mod_api::Identifier::parse_namespaced(&entity.block.to_string()) else { return };
+                    Some(mod_api::SceneBlockEntity::new(id, mod_api::ModBlockEntityFields {
+                        nbt: crate::hooks::compound_to_tag(&entity.data),
+                        items: entity.items.iter().map(|slot| crate::hooks::native_slot(slot.clone())).collect(),
+                        data: Vec::new(),
+                    }))
+                }
+            };
+            native_blocks.push(mod_api::SceneBlock::new(block.pos, state, entity));
+        }
+        let scene = mod_api::Scene::new(native_blocks);
+        let view = mod_api::SceneView::new(view.center, view.yaw, view.pitch, view.scale);
+        let _ = self.draw.draw_scene(rect, &scene, view);
     }
 
     fn item(&mut self, item: &ItemSlot, at: [f32; 2], size: f32) -> bool {
@@ -1522,7 +1573,7 @@ pub(crate) fn render_gui_post(host: &dyn mod_api::ClientHost, event: &mut mod_ap
     if hud_api_v1::has_hud() {
         let (inventory, equipment, spectator, effects) = hud_inputs(host);
         let size = event.draw.size();
-        let mut canvas = GuiCanvas { draw: &mut *event.draw };
+        let mut canvas = GuiCanvas { draw: &mut *event.draw, host };
         hud_api_v1::draw_hud(&mut canvas, size, &inventory, &equipment, spectator, &effects);
     }
     flush_queued_previews(host, &mut *event.draw);
