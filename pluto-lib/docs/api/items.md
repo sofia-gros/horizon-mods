@@ -1864,7 +1864,7 @@ ItemEvents::RELEASE_USING.register(|_| {});
 
 ### `ItemEvents::RELEASE_USING`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Heard when a player lets go of an item they were using, before its use time ran out.
 
@@ -1884,7 +1884,7 @@ ItemEvents::RELEASE_USING.register(|release| {
 
 ### `ItemEvents::USE_TICK`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Heard on every tick of a player using an item over time.
 
@@ -1904,7 +1904,7 @@ ItemEvents::USE_TICK.register(|tick| {
 
 ### `ReleaseUsing`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A player releasing an item they were using.
 
@@ -1971,7 +1971,7 @@ assert!(release.used.get());
 
 ### `ReleaseUsing::world`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The world the player is in.
 
@@ -1994,7 +1994,7 @@ assert_eq!(release.world().dimension, "minecraft:the_nether");
 
 ### `UseTick`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 One tick of a player using an item over time (NeoForge's `LivingEntityUseItemEvent.Tick`).
 
@@ -2030,7 +2030,7 @@ assert!(tick.ticks_used < tick.duration);
 
 ### `UseTick::world`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The world the player is in.
 

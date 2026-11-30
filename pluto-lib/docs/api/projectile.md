@@ -637,7 +637,7 @@ assert_eq!(nbt.get("Owner"), Some(&Nbt::IntArray(vec![0x0011_2233, 0x4455_6677, 
 
 ### `AmmoRequest`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A living entity is about to shoot, and the game asks what projectile it fires.
 
@@ -668,7 +668,7 @@ assert!(request.supplied.borrow().is_none() && request.edits.borrow().is_empty()
 
 ### `ProjectileEvents::AMMO`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A living entity is about to shoot a weapon, and the game asks what projectile it fires.
 

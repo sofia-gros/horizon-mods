@@ -1680,7 +1680,7 @@ ServerEntityEvents::ENTITY_TICK_POST.invoke(&EntityInfo { id: 9, kind: "minecraf
 
 ### `MobTick`
 
-![Horizon: works](badges/horizon-works.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: works](badges/horizon-works.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 A mob's tick report, heard after the mob's own tick ran, for every living entity that is not a player.
 

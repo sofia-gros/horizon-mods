@@ -598,7 +598,7 @@ assert_eq!(canvas.0, 0, "the default canvas has no scene reach and draws nothing
 
 ### `SceneBlock`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 One block of a scene: its state, where it stands in the scene's own coordinates, and the block entity drawn with it, if any.
 
@@ -618,7 +618,7 @@ assert!(block.entity.is_none());
 
 ### `SceneEntity`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 The block entity a scene draws at a block: which block's entity it is, the data it renders from, and the items it holds, in its slot order (an armor stand's worn pieces).
 
@@ -641,7 +641,7 @@ assert_eq!(stand.items.len(), 1);
 
 ### `SceneView`
 
-![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: inert](badges/sunrise-inert.svg)
+![Horizon: inert](badges/horizon-inert.svg) ![Sunrise: works](badges/sunrise-works.svg)
 
 Where a scene is seen from.
 
