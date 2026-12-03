@@ -1319,6 +1319,12 @@ impl mod_api::MenuScreenFactory for PlutoMenuScreenFactory {
             slots: layout.slots.iter().map(|slot| slot.map(|position| mod_api::ScreenSlot { position, no_item_icon: None })).collect(),
             inventory_x: layout.inventory_x,
             inventory_y: layout.inventory_y,
+            // SDK 814d486a adds the equipment anchor fields; this screen
+            // declares no player_equipment, so they are unused (0.0).
+            armor_x: 0.0,
+            armor_y: 0.0,
+            offhand_x: 0.0,
+            offhand_y: 0.0,
             title_label: None,
             inventory_label: None,
             own_labels: layout.own_labels,
@@ -1401,7 +1407,7 @@ impl ScreenCanvas for GuiCanvas<'_> {
                 None => None,
                 Some(entity) => {
                     let Some(id) = mod_api::Identifier::parse_namespaced(&entity.block.to_string()) else { return };
-                    Some(mod_api::SceneBlockEntity::new(id, mod_api::item::containers::ModBlockEntityFields {
+                    Some(mod_api::SceneBlockEntity::new(id, state, mod_api::item::containers::ModBlockEntityFields {
                         nbt: crate::hooks::compound_to_tag(&entity.data),
                         items: entity.items.iter().map(|slot| crate::hooks::native_slot(slot.clone())).collect(),
                         data: Vec::new(),

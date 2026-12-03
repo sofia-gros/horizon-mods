@@ -7,8 +7,9 @@
 //! than faked.
 
 use mod_api::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, Compound, Holder,
-    PayloadBytes, PayloadId, Registrar, RegistrationContext, SoundSource, Tag, Text,
+    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
+    CodecContext, Compound, Holder, PayloadBytes, PayloadId, Registrar, RegistrationContext,
+    SoundSource, Tag, Text,
 };
 use mod_api::{HostTransaction, ResourceHandler};
 
@@ -1663,8 +1664,25 @@ static JSON_KEYS: std::sync::OnceLock<(AttachmentKey<String>, AttachmentKey<Stri
 
 fn json_codec() -> AttachmentCodec<String> {
     AttachmentCodec {
-        encode: |json: &String| Ok([("json".into(), Tag::String(json.as_str().into()))].into()),
-        decode: |data: &Compound| match data.get(&"json".into()) {
+        encode: |json: &String, _cx: &CodecContext| {
+            Ok(Some([("json".into(), Tag::String(json.as_str().into()))].into()))
+        },
+        decode: |data: &Compound, _cx: &CodecContext| match data.get(&"json".into()) {
+            Some(Tag::String(s)) => Ok(s.to_string_lossy()),
+            _ => Err(AttachmentError::Decode),
+        },
+    }
+}
+
+/// The sync twin of [`json_codec`]: SDK 814d486a gives synced attachments
+/// their own codec type, whose encode also receives the `initial` snapshot
+/// flag. The JSON payload is identical either way, so the flag is ignored.
+fn json_sync_codec() -> AttachmentSyncCodec<String> {
+    AttachmentSyncCodec {
+        encode: |json: &String, _cx: &CodecContext, _initial: bool| {
+            Ok(Some([("json".into(), Tag::String(json.as_str().into()))].into()))
+        },
+        decode: |data: &Compound, _cx: &CodecContext| match data.get(&"json".into()) {
             Some(Tag::String(s)) => Ok(s.to_string_lossy()),
             _ => Err(AttachmentError::Decode),
         },
@@ -1679,7 +1697,7 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     // starts; the first install wins.
     pluto_api::lifecycle::set_server_stopped(lifecycle_events_v1::server_stopped);
     let plain = AttachmentDescriptor::<String>::new("pluto_lib:json", String::new).serialize(json_codec());
-    let synced = AttachmentDescriptor::<String>::new("pluto_lib:json_synced", String::new).serialize(json_codec()).sync(json_codec());
+    let synced = AttachmentDescriptor::<String>::new("pluto_lib:json_synced", String::new).serialize(json_codec()).sync(json_sync_codec());
     if let (Ok(plain), Ok(synced)) = (registrar.register_attachment_type(plain), registrar.register_attachment_type(synced)) {
         let _ = JSON_KEYS.set((plain, synced));
     }
@@ -4017,7 +4035,7 @@ impl EntityOps for HostEntities {
 
     fn velocity_of(&mut self, id: u64) -> Option<[f64; 3]> {
         let host = self.host.get();
-        host.entity(u32::try_from(id).ok()?).and_then(|entity| entity.velocity(host))
+        host.entity(u32::try_from(id).ok()?).and_then(|entity| entity.delta_movement(host))
     }
 
     fn bounds_of(&mut self, id: u64) -> Option<[[f64; 3]; 2]> {
@@ -4033,7 +4051,7 @@ impl EntityOps for HostEntities {
         let host = self.host.get();
         let Ok(id) = u32::try_from(id) else { return false };
         let Some(entity) = host.entity(id) else { return false };
-        entity.set_velocity(host, velocity)
+        entity.set_delta_movement(host, velocity).is_ok()
     }
 
     fn teleport(&mut self, id: u64, pos: [f64; 3]) -> bool {
@@ -4098,7 +4116,7 @@ impl EntityOps for HostEntities {
         let host = self.host.get();
         let Ok(id) = u32::try_from(id) else { return false };
         let Some(entity) = host.entity(id) else { return false };
-        entity.push(host, delta)
+        entity.push(host, delta).is_ok()
     }
 
     fn leave_ground(&mut self, id: u64) -> bool {
@@ -4228,7 +4246,7 @@ fn build_mob_tick(host: &mut dyn mod_api::ServerHost, entity_id: u32, kind: &str
         kind: kind.to_owned(),
         dimension: dimension.to_owned(),
         position,
-        velocity: entity.velocity(host).unwrap_or([0.0; 3]),
+        velocity: entity.delta_movement(host).unwrap_or([0.0; 3]),
         on_ground: entity.on_ground(host).unwrap_or(false),
         in_water: entity.is_in_water(host).unwrap_or(false),
         on_climbable,
@@ -4626,7 +4644,7 @@ pub(crate) fn projectile_impact(
         return mod_api::Flow::Continue;
     }
     let projectile_ref = host.entity(event.projectile);
-    let motion = projectile_ref.and_then(|entity| entity.velocity(host)).unwrap_or([0.0; 3]);
+    let motion = projectile_ref.and_then(|entity| entity.delta_movement(host)).unwrap_or([0.0; 3]);
     let data = projectile_ref
         .and_then(|entity| entity.nbt(host))
         .map(|nbt| compound_from_tag(&nbt))
@@ -4664,7 +4682,7 @@ pub(crate) fn projectile_impact(
         }
     } else if let Some(motion) = impact.motion_after.borrow_mut().take() {
         if let Some(entity) = projectile_ref {
-            let _ = entity.set_velocity(host, motion);
+            let _ = entity.set_delta_movement(host, motion);
         }
     }
     // The ignore-list write-back has no call in mod_api either; the effect

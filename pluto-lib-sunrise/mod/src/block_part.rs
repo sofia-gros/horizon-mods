@@ -710,7 +710,7 @@ impl BlockPart for PlutoBlockPart {
         let kind = event.kind.to_string();
         event.run_before(mod_api::InsideEffect::Freeze, move |view| {
             let position = view.position();
-            let velocity = view.velocity();
+            let velocity = view.delta_movement();
             let mut context = block_api_v1::EntityInsideMotionContext {
                 state: state.clone(),
                 pos,
@@ -726,7 +726,7 @@ impl BlockPart for PlutoBlockPart {
             };
             block_api_v1::apply_inside_motion(&callback, &mut context);
             if context.velocity != velocity {
-                view.set_velocity(context.velocity);
+                view.set_delta_movement(context.velocity);
             }
         });
     }

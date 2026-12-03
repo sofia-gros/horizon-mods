@@ -9,13 +9,14 @@ API; only PlutoLib has two trees.
 
 ## Pinned target
 
-- Sunrise revision: **ba1f24e4ad41246b558230aa665539dc768b1287**
-  (latest Mod SDK release `sdk-ba1f24e4…`, 2026-11-26; game "26.3").
+- Sunrise revision: **814d486a73389a36d02a4e5b1e04e43edd13a439**
+  (latest Mod SDK release `sdk-814d486a…`, 2026-12-03; game "26.3").
   The tree was seeded against SDK release
   `3d34bbe63d71bb24c098c1e4021ef866be12fe2d` (2026-11-24), retargeted to
   ffb8601b by the checkpoint below, re-based onto 6a02076f by the L1
-  foundation section below (2026-11-26), and onto ba1f24e4 by the
-  re-pin 2 section below (2026-11-26); per owner decision (2026-11-25)
+  foundation section below (2026-11-26), onto ba1f24e4 by the
+  re-pin 2 section below (2026-11-26), and onto 814d486a by the
+  re-pin 3 section below (2026-12-03); per owner decision (2026-11-25)
   only the latest SDK is supported — older generations are dropped. Per
   the Sunrise-latest research, the porting unit is an SDK release, not
   raw main.
@@ -31,11 +32,13 @@ API; only PlutoLib has two trees.
   targets; ffb8601b → 6a02076f: 7 breaking / 6 conditional / 34 additive,
   itemised in the L1 section below; 6a02076f → ba1f24e4: 51 breaking /
   40 conditional / 586 additive, itemised in the re-pin 2 section
-  below — and `sdk.json` of ba1f24e4, read 2026-11-26, shows every pin
-  field identical again, so only the surface moved).
+  below; ba1f24e4 → 814d486a: breaking, 897 `surface.changes`
+  entries, itemised in the re-pin 3 section below — and `sdk.json` of
+  both ba1f24e4 (read 2026-11-26) and 814d486a (read 2026-12-03) shows
+  every pin field identical again, so only the surface moved).
 - Release naming (owner rule, 2026-11-25): the Sunrise variant's release
   name carries "sunrise":
-  **`pluto-lib-sunrise-v0.1.0-sunrise.ba1f24e4-mixins.e59da909`**.
+  **`pluto-lib-sunrise-v0.1.0-sunrise.814d486a-mixins.e59da909`**.
   Signing on Sunrise is GitHub artifact attestation + `.sigstore.json`
   produced by the registry's shared workflow — authors hold no keys;
   the Horizon variant's minisign plan does NOT carry over.
@@ -633,6 +636,116 @@ L2–L6 lane sections carry over unchanged onto this foundation.
   foundation in its recorded order (L5a / L5b / L5c, then L4, then L6,
   then S1 reconciled), applying R1 (and R2 if confirmed) as part of
   the integration.
+
+## Re-pin 3 (2026-12-03): SDK 814d486a
+
+A new SDK shipped (`sdk-814d486a73389a36d02a4e5b1e04e43edd13a439`,
+published 2026-12-03T00:51:42Z) and was caught by the periodic SDK
+watch. This section digests the re-pin L1-style; the foundation is the
+integrated tree (`7e311c6f0`, branch `v110/integration`), which carries
+the ba1f24e4 foundation (`deaa8d262`) in its history.
+
+- **Diff** (`surface.json` of 814d486a against `surface.json` of
+  ba1f24e4, both assets hash-verified against their `sdk.json`):
+  the SDK's own verdict is **breaking, 897 records changed**
+  (surface hash `bfc42991…` → `1186881c…`; `surface.previous` is
+  ba1f24e4, so this is the direct successor). Machine diff of the two
+  surfaces: hooks +17 / −2 / ~2, traits +16 / −2 / ~4, trait methods
+  +157 / −9 / ~22, handles +407 / −13 / ~17, types +122 / −5 / ~4,
+  functions +5, behaviours +1, extension_tags +1 (plus ~130
+  field/variant-level entries the official list carries and the
+  machine diff folds into their parents). Headline themes: the
+  attachment codec rework (context + typed errors, a distinct sync
+  codec type), the velocity → delta_movement rename family,
+  `BlockMetadata::visit_properties` (the enumeration the 2026-12-01
+  filing round found already fixed on main), and broad additive
+  surface (recipe book, data maps, client scene/light queries).
+- **Pins**: only the SDK revision moved. `sdk.json` of 814d486a (read
+  2026-12-03) shows game `26.3`, `mixins.rev =
+  e59da9094f0c2fdda6c627fe9eff22dec6a906f0` + patch `c4a46bf9…`,
+  `toolchain.rust = 1.99.1`, `content_api = "0.2"`, `package_format =
+  6` — all identical to ba1f24e4. The manifest pin
+  (`mod/sunrise-mod.toml`, `[native] sunrise =`) is settled to
+  `814d486a73389a36d02a4e5b1e04e43edd13a439` with this foundation.
+- **Classification impact: none.** No ledger row changes class from
+  this diff alone. Every removed API the landed code uses has a named
+  replacement (below); the removals with no replacement
+  (`data_map_types` / `register_load_conditions` and the data-map
+  registration family, the `PlayersClientHost` movement methods,
+  `PipelineVertexFormat`, `client::particles::PositionSource`) are
+  referenced nowhere in the tree (grep-verified). The tree still
+  carries no `hook_version` pins anywhere, so the hook version bumps
+  (`block_use` 5→6, `item_use_finish` 1→2) do not fire. New surfaces
+  adjacent to drafted gaps (`BlockMetadata::visit_properties`,
+  `LevelRef::is_unobstructed`, the client-side `check_light`,
+  `Tags::registry_tag` / `registry_tag_names`, the recipe-book
+  family, `DataMap::entries`, `EntityRef::client_nbt` /
+  `interpolate_to`, `screen_init_pre` / `screen_widgets()`) are
+  recorded as connection candidates for later waves; no row moves on
+  a re-pin.
+- **Repair list** (connection layer only; the PlutoLib public API is
+  unchanged). Each new signature was checked against the 814d486a API
+  source (`api-source.tar.xz`, hash-verified) before the edit:
+  - **R1** `hooks.rs` `json_codec`: `AttachmentCodec` encode/decode
+    gain a `&CodecContext` parameter and return
+    `Result<_, AttachmentError>` (vocab
+    `parts/attachment_codec.rs:329`); the synced descriptor's `.sync`
+    now takes an `AttachmentSyncCodec` whose encode also gains the
+    `initial: bool` snapshot flag (same file, :373). The closures map
+    encode failures to `AttachmentError::Encode` and decode failures
+    to `AttachmentError::Decode`; the JSON round-trip itself is
+    unchanged (encode still returns `Ok(None)` for the empty object).
+  - **R2/R3** `hooks.rs`: `EntityRef::set_velocity` →
+    `set_delta_movement` (returns `Result<(), MoveWriteError>`; the
+    bool-returning bridge maps it with `is_ok()`, which preserves the
+    old contract — the old `false` cases were exactly the new
+    `Stale` / `NotFinite` errors), and `velocity` → `delta_movement`
+    at the four read sites (`velocity_of`, the mob-tick snapshot, and
+    the projectile-impact motion read / write-back pair).
+    `EntityRef::push` keeps its name but makes the same return-type
+    move (`bool` → `Result<(), MoveWriteError>`); its one bridge call
+    site maps it with `is_ok()` the same way (found by the first
+    compile against the new API, not by the surface diff — the diff
+    folds it into the ~changed handle methods).
+  - **R4** `block_part.rs` (`InsideEntityView`): `velocity()` →
+    `delta_movement()`, `set_velocity(x)` → `set_delta_movement(x)`
+    (prepared-drops view, `block/prepared_drops.rs:287` / `:340`).
+  - **R5** `parts.rs`: `SceneBlockEntity::new` gains the block's
+    native state as its second argument (client `scene.rs:27`); the
+    loop passes the same state it already resolved for the
+    `SceneBlock`.
+  - **R6** `parts.rs`: the `MenuScreenLayout` literal gains
+    `armor_x` / `armor_y` / `offhand_x` / `offhand_y` (client
+    `types.rs:1143` ff.), all `0.0` — the filter screen declares no
+    `player_equipment`, so the positions are unused, as the field
+    docs state.
+  - **R7** `lib.rs`: the four screen pre-hooks
+    (`screen_key_pressed_pre`, `screen_char_typed_pre`,
+    `screen_mouse_button_pressed_pre`, `screen_mouse_scrolled_pre`)
+    now take `&mut dyn ClientHost`; the forwarding bodies are
+    unchanged (`screen_closing` and `screen_render_post` verified
+    unchanged in the surface and not touched).
+  - **R8** `lib.rs` + `hooks.rs`: `entity_leave_level` now receives
+    `HostSide` by value instead of `&dyn ServerHost` (generated
+    `mod_api_generated.rs:3913`). The landed connection is
+    server-side only, so the adapter dispatches the existing server
+    logic on `HostSide::Server(host)` and does nothing on
+    `HostSide::Client(_)`; no public signature changes.
+- **Foundation verification** (VM, scoped, 2026-12-03): the mod crate
+  `cargo check`s clean against the staged 814d486a API source (the
+  first check surfaced R9, fixed above); pure lib tests 448 passed /
+  0 failed; doctests 1307 passed / 0 failed / 1 ignored (the re-pin 2
+  foundation's doctest counts reproduced exactly); the mixins.yml
+  lint scripts and `port.py check` pass, except
+  `check_docs_budget` / `check_api_docs`, which fail byte-identically
+  on the unmodified base tree (pre-existing, not this re-pin). The
+  PC-side tool plan/check comparison against the ba1f24e4 baseline
+  (102 unique failing ids) is recorded in the lane record
+  (`~/workspace/plutolib-repin-814d/STATUS.md`) when it runs.
+- This freeze exists as branch
+  `pluto-lib-sunrise/sunrise-814d486a-mixins-e59da909`; the ba1f24e4
+  branch is kept for history. Release name:
+  `pluto-lib-sunrise-v0.1.0-sunrise.814d486a-mixins.e59da909`.
 
 ## L2 bridge inversion (2026-11-26, branch `sunrise/l2-bridge`)
 

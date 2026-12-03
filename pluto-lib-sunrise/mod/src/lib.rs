@@ -96,8 +96,13 @@ impl mod_api::Hooks for Mod {
         hooks::entity_join_level(host, event)
     }
 
-    fn entity_leave_level(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::EntityLeaveLevelEvent<'_>) {
-        hooks::entity_leave_level(host, event);
+    fn entity_leave_level(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::EntityLeaveLevelEvent<'_>) {
+        // SDK 814d486a hands this hook a HostSide instead of a bare server
+        // host. The connection is server-side only (the pure event is a
+        // server event), so a client-side leave dispatches nothing.
+        if let mod_api::HostSide::Server(host) = host {
+            hooks::entity_leave_level(host, event);
+        }
     }
 
     fn attack_entity(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::AttackEntityEvent<'_>) -> mod_api::Flow {
@@ -315,22 +320,22 @@ impl mod_api::Hooks for Mod {
         hooks::client_setup();
     }
 
-    fn screen_key_pressed_pre(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenKeyPressedPreEvent<'_>) -> mod_api::Flow {
+    fn screen_key_pressed_pre(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ScreenKeyPressedPreEvent<'_>) -> mod_api::Flow {
         let _ = host;
         hooks::screen_key_pressed_pre(event)
     }
 
-    fn screen_char_typed_pre(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenCharTypedPreEvent<'_>) -> mod_api::Flow {
+    fn screen_char_typed_pre(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ScreenCharTypedPreEvent<'_>) -> mod_api::Flow {
         let _ = host;
         hooks::screen_char_typed_pre(event)
     }
 
-    fn screen_mouse_button_pressed_pre(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>) -> mod_api::Flow {
+    fn screen_mouse_button_pressed_pre(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>) -> mod_api::Flow {
         let _ = host;
         hooks::screen_mouse_button_pressed_pre(event)
     }
 
-    fn screen_mouse_scrolled_pre(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>) -> mod_api::Flow {
+    fn screen_mouse_scrolled_pre(&self, host: &mut dyn mod_api::ClientHost, event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>) -> mod_api::Flow {
         let _ = host;
         hooks::screen_mouse_scrolled_pre(event)
     }
