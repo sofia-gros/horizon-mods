@@ -1,0 +1,38 @@
+[package]
+name = "pluto-lib-newapi"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "PlutoLib for the Horizon new mod API: bridge skeleton over horizon-mod-api (step 2)"
+publish = false
+
+# A native mod is Rust source the launcher compiles against the prebuilt
+# game; the only dependency is the build's mod API crate. The path below
+# points at the pinned SDK. On a re-pin this path is the one line
+# that changes.
+# Pin history: fork build 4dc6455d4a6773224792eb1f121a9b939dff3170
+# (~/workspace/horizon-sdk-probe/sdk) until 2026-12-11; re-pinned in
+# step 1 to upstream exact-build f1bb66f353cf67f2aa4665293fc75c8d91186fc7
+# (2026-11-22 nightly). Slots catalog work uses the previous build
+# 2b77287 as the auxiliary pin (f1bb66f's points.json is empty).
+[dependencies]
+horizon-mod-api = { path = "../../horizon-sdk-probe/sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7/api-source/crates/horizon-mod-api" }
+# The same SDK's core crate, depended on directly (as horizon-mod-api
+# itself does) because the event records name its NBT types
+# (`horizon_core::nbt::{Tag, Compound}`) and mod_api does not re-export
+# the crate. No other dependency was added for the behaviour phase.
+horizon-core = { path = "../../horizon-sdk-probe/sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7/api-source/crates/horizon-core" }
+# The shared pure API surface (src/pure, vendored from the master
+# pluto-lib `mod/api` crate) carries exactly the master crate's own
+# dependency set for that surface: serde + serde_json. Nothing else.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+# Tests use the SDK's own fake host (`mod_api::testing::FakeHost`,
+# an in-memory ServerHost) to exercise the bridge's scoped dispatch
+# without a game. Dev-only: the shipped mod never enables it.
+[dev-dependencies]
+horizon-mod-api = { path = "../../horizon-sdk-probe/sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7/api-source/crates/horizon-mod-api", features = ["testing"] }
+
+# Detached from the SDK's own workspace so this crate builds standalone.
+[workspace]
