@@ -1,0 +1,43 @@
+[package]
+name = "mod-stellarsky"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The pinned SDK's API crate. The path names the same SDK copy the
+# PlutoLib new-API trees use (~/workspace/horizon-sdk-probe/sdk-f1bb66f…):
+# the dependency graph must share ONE copy of the SDK crates — pointing
+# at this project's own .horizon/sdk fetch instead collides in the
+# lockfile with the copy PlutoLib's tree already names (measured on the
+# Pipes conversion, 2026-12-12). The launcher builds against its own
+# copy of the same build.
+horizon-mod-api = { path = "../../horizon-sdk-probe/sdk-f1bb66f353cf67f2aa4665293fc75c8d91186fc7/api-source/crates/horizon-mod-api" }
+serde_json = "1"
+toml = "0.8"
+# The physical link to PlutoLib, in exactly the form the launcher itself
+# adds at staging time: a path dependency aliased by the mod ID
+# (`pluto_lib`) onto the target's actual Cargo package name (book,
+# "Dependencies between mods": "The launcher adds a path dependency
+# using the mod ID as the Cargo alias and the target's actual Cargo
+# package name"). The dependency DECLARATION — the ">=1.0.0" floor —
+# lives in horizon-mod.toml's [dependencies], not here; this entry
+# carries no version rule of its own. In the release workspace the path
+# points at the PlutoLib new-API core tree; the launcher substitutes
+# its own staged copy when it builds the package.
+pluto_lib = { path = "../../horizon-newapi-impl/tree", package = "pluto-lib-newapi" }
+
+# Cargo surgery vs the authored (old-route) crate: the `horizon-client`
+# git dependency (rev 441f49d5) is DROPPED. It was loader metadata for
+# the old launcher route only ("this mod uses PlutoLib, never Horizon
+# APIs"); under the new mod API the loader metadata lives in
+# horizon-mod.toml. The crates.io pins above are carried from the
+# authored edition's Cargo.toml exactly.
+
+# Detached from any surrounding workspace so this crate builds
+# standalone (same form as the PlutoLib new-API trees).
+[workspace]
