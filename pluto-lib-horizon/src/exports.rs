@@ -18,6 +18,7 @@ pub use crate::pure::color_provider_api_v1::{self, BlockColorContext, ItemColorC
 pub use crate::pure::armor_renderer_api_v1::{self, ArmorLayer, ArmorLayerKind, ArmorRenderContext, ArmorRenderer};
 pub use crate::pure::command_api_v2::{self, CommandContext, CommandRegistrar, CommandRegistrationCallback};
 pub use crate::pure::config_api::{self, ConfigEvents, ConfigKind, ConfigRegistry, ConfigSpec, ModConfig};
+pub use crate::pure::settings_api::{self, ConfigScreenContext, ConfigScreenFactory, Setting, SettingBuilder, SettingChange, SettingError, SettingKind, SettingSpec, SettingValue, SettingValueOf, Settings, SettingsEvents, SETTING_KEY_MAX};
 pub use crate::pure::particle_factory_registry::{self, ParticleFactoryRegistry};
 pub use crate::pure::particle_api_v1::{self, ParticleData, ParticleFactory, ParticleTypeRegistry};
 pub use crate::pure::sky_api_v1::{self, SkyBlend, SkyDarkening, SkyFade, SkyFrame, SkyLayer, SkyNow, SkyQuad, SkyRegistry, SkyStar, SkyTextureConditions, SkyTextureDraw, SkyTextureLayer, SkyTextureRegistry, SkyWeather, Twinkle, VanillaStars, celestial_direction, fade_ticks, frame_quads, png_size, texture_draws, twinkle_factor};
@@ -58,7 +59,7 @@ pub use crate::pure::networking_api_v1::{self, PlayerConnection, ServerPlayConne
 pub use crate::pure::player_api::{self, CustomModelData, EffectInstance, FoodStatus, InventoryTick, ItemBreak, KeyPress, MemoryPlayerOps, OpenedItemMenu, PlayerInventoryEvents, PlayerItemBreakEvents, PlayerKeyEvents, PlayerOps, ServerPlayer, StackData, with_ops};
 pub use crate::pure::potion_api_v1::{self, PotionEffectFact, Potions};
 pub use crate::pure::screen_handler_api_v1::{
-    self, ContainerAccept, EquipmentSlotKind, LivingPreview, MenuButton, MenuAccess, NativeMenuClicked, NativeMenuClosed, NativeMenuEvents, NativeMenuInputClosed, SceneBlock, SceneEntity, SceneView, SlotAction, SlotClick, SlotSource, QuickMove, ScreenCanvas, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout, ScreenLayoutContext, ScreenScroll, ScreenTooltip, SlotRule,
+    self, ContainerAccept, EquipmentSlotKind, GhostSlot, LivingPreview, MenuButton, MenuAccess, NativeMenuClicked, NativeMenuClosed, NativeMenuEvents, NativeMenuInputClosed, SceneBlock, SceneEntity, SceneView, SlotAction, SlotClick, SlotSource, QuickMove, ScreenCanvas, ScreenClick, ScreenDraw, ScreenHandlerRegistry, ScreenHandlerType, ScreenLayout, ScreenLayoutContext, ScreenScroll, ScreenTooltip, SlotRule,
 };
 pub use crate::pure::hud_api_v1::{self, HudDraw, HudEffect, HudEquipment, HudRegistry};
 pub use crate::pure::trade_offer_helper::{self, TradeOfferHelper, TradeOffer, TradeOfferFactory, TradeOfferContext, TradeRandom, TradeWorld};

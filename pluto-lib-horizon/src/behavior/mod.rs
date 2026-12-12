@@ -34,4 +34,5 @@ pub mod player;
 pub mod player_ops;
 pub mod recipes;
 pub mod scope;
+pub mod settings;
 pub mod world;

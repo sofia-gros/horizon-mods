@@ -18,6 +18,7 @@ pub mod attribute_api_v1;
 pub mod skull_model_registry;
 pub mod command_api_v2;
 pub mod config_api;
+pub mod settings_api;
 pub mod data_attachment_api_v1;
 pub mod dispense_api_v1;
 pub mod entity_events_v1;

@@ -101,6 +101,12 @@ mod entry;
 pub use crate::entry::{no_hooks, ModHooks};
 pub use crate::exports::*;
 
+/// The declared-settings bridge entries a consumer's own hooks call
+/// (see [`behavior::settings`]): `register_declared` from its
+/// register hook, `setting_changed` forwarded from its
+/// `setting_changed` hook.
+pub use crate::behavior::settings::{register_declared, setting_changed};
+
 use mod_api::{
     AddServerReloadListenersEvent, AttackEntityEvent, BreakBlockEvent,
     BuildCreativeModeTabContentsEvent,
@@ -126,7 +132,7 @@ use mod_api::{
     RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent, ScreenOpening,
     RenderLevelStageEvent,
     ScreenOpeningEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerHost,
-    ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, SettingSpec,
+    ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, SettingChangedEvent,
     TagsUpdatedEvent, LevelRandomHost, LoopContext,
 };
 
@@ -197,11 +203,15 @@ impl Hooks for Mod {
         payloads::register_custom_data(r);
 
         // Settings surface (A5a).
-        let _ = r.register_setting(SettingSpec::toggle(
+        let _ = r.register_setting(mod_api::SettingSpec::toggle(
             "pluto_lib.enabled",
             "pluto_lib.setting.enabled",
             true,
         ));
+
+        // PlutoLib's own declared settings, through the same bridge
+        // entry a consumer calls from its register hook (G-H22).
+        behavior::settings::register_declared(r, "pluto_lib");
     }
 
     /// Part 1 row 61 + Part 2 A4 — `hook:break_block`
@@ -1031,6 +1041,21 @@ impl Hooks for Mod {
         _event: &mut ClientPlayerLoggingInEvent,
     ) {
         behavior::networking::client_joined(host);
+        // A session starts: seed the settings mirror from the game's
+        // store and publish PlutoLib's queued setting writes (G-H22).
+        behavior::settings::session_started(host);
+    }
+
+    /// `hook:setting_changed` → the declared-settings bridge
+    /// (G-H22): PlutoLib's own settings are delivered here; a
+    /// consumer's are delivered to the consumer, which forwards the
+    /// same hook to `pluto_lib::setting_changed`.
+    fn setting_changed(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut SettingChangedEvent<'_>,
+    ) {
+        behavior::settings::setting_changed(host, event);
     }
 
     /// `hook:client_disconnecting` → pure `client_disconnecting`.
