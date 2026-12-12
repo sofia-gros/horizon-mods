@@ -157,7 +157,6 @@ name = "mod-pipes"
 version = "0.0.1"
 dependencies = [
  "horizon-mod-api",
- "pluto-lib-newapi",
  "serde_json",
  "toml",
 ]
@@ -198,16 +197,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
 dependencies = [
  "siphasher",
-]
-
-[[package]]
-name = "pluto-lib-newapi"
-version = "1.0.0"
-dependencies = [
- "horizon-core",
- "horizon-mod-api",
- "serde",
- "serde_json",
 ]
 
 [[package]]

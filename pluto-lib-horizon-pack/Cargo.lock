@@ -169,21 +169,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pluto-lib-newapi"
-version = "1.0.0"
-dependencies = [
- "horizon-core",
- "horizon-mod-api",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "pluto-lib-newapi-pack"
 version = "1.0.0"
 dependencies = [
  "horizon-mod-api",
- "pluto-lib-newapi",
 ]
 
 [[package]]
