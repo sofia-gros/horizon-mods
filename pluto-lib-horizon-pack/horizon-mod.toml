@@ -25,12 +25,12 @@ internals = [
 
     { path = "horizon_client::game::armor_stands::Game<'_>::armor_stand_vertices", kind = "method", hash = "9058168350b9cf57" },
     { path = "horizon_client::game::armor_stands::Game<'_>::armor_layers", kind = "method", hash = "048308a540f82e08" },
-    { path = "horizon_client::game::world_rest::load_world_rest", kind = "fn", hash = "7286b4540eea11c9" },
+    { path = "horizon_client::game::world_rest::load_world_rest", kind = "fn", hash = "860e33fc88809be8" },
     { path = "horizon_client::game::block_particles::Game<'_>::particle_sprite", kind = "method", hash = "21a66ff24f12120e" },
     { path = "horizon_client::game::creatures::Game<'_>::handle_mob_events_pending", kind = "method", hash = "e561586df522770d" },
     { path = "horizon_client::game::creatures::Game<'_>::tick_creature_entities", kind = "method", hash = "51f1ff1b240e022a" },
     { path = "horizon_client::game::creatures::Game<'_>::throw_item", kind = "method", hash = "f44378dbb2c337fd" },
-    { path = "horizon_client::game::Game", kind = "struct", hash = "4c80d0be0d6070b0" },
+    { path = "horizon_client::game::Game", kind = "struct", hash = "29191217042ede8f" },
     { path = "horizon_client_render::mesher::Mesher", kind = "struct", hash = "3b533bd078e3ec1b" },
 ]
 
@@ -41,7 +41,7 @@ pluto_lib = ">=1.0.0"
 
 [native]
 game = "26.3"
-horizon = "f1bb66f353cf67f2aa4665293fc75c8d91186fc7"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
 
