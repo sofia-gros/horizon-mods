@@ -1,6 +1,6 @@
 [package]
 name = "pluto-lib-newapi-pack"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "MIT"
 description = "PlutoLib native pack for the Horizon new mod API: the build-locked native-route add-on to the portable core (step 2)"

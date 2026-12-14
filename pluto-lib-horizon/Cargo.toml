@@ -1,6 +1,6 @@
 [package]
 name = "pluto-lib-newapi"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "MIT"
 description = "PlutoLib for the Horizon new mod API: bridge skeleton over horizon-mod-api (step 2)"

@@ -10,7 +10,7 @@
 # ~/workspace/mod-version-fit/VERDICT.md).
 id = "pluto_lib"
 name = "PlutoLib"
-version = "1.0.0"
+version = "1.0.1"
 api = "0.2"
 side = "both"
 authors = ["sofia-gros"]

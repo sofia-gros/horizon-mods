@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "pluto-lib-newapi-pack"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "horizon-mod-api",
 ]

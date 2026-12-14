@@ -11,7 +11,7 @@
 # pinned catalog's fingerprints.
 id = "pluto_lib_pack"
 name = "PlutoLib Native Pack"
-version = "1.0.0"
+version = "1.0.1"
 api = "0.2"
 side = "both"
 authors = ["sofia-gros"]
